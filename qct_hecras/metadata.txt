@@ -1,8 +1,10 @@
 [general]
 name=QCT HEC-RAS Manager
-qgisMinimumVersion=3.16
+qgisMinimumVersion=3.38
+qgisMaximumVersion=4.99
+supportsQt6=True
 description=HEC-RAS 2D workflow manager for QGIS: project browser, plan editor, batch runner, result viewer, animation, and flow hydrograph extraction — no HEC-RAS GUI required for results.
-version=1.0.0
+version=1.1.0
 author=Dat Vu
 email=datmast@gmail.com
 about=QCT HEC-RAS Manager is a self-contained QGIS plugin for the full HEC-RAS 2D unsteady-flow workflow.
@@ -11,9 +13,22 @@ about=QCT HEC-RAS Manager is a self-contained QGIS plugin for the full HEC-RAS 2
     Tab 3 Run Manager: sequential or parallel runs via RAS Commander or direct Ras.exe; per-plan core control.
     Tab 4 Result Viewer: load Depth/WSE/Velocity/Bed Level as point or cell-mesh layers; load terrain from .rasmap; launch RAS Mapper.
     Tab 5 Animate: step through all timesteps live on the QGIS canvas with colour-ramped cell-mesh layer.
-    Tab 6 Postprocess: extract and plot flow hydrographs at drawn cross-sections or reference lines using official Q=V x A method matching RAS Mapper; save PNG/CSV.
+    Tab 6 Postprocess: time series (section or point: flow, velocity, depth, WSE with mean/max) and longitudinal profile (terrain, max WSE, max depth, max flow); official Q=V x A flow method matching RAS Mapper; save PNG/CSV.
     Tab 7 Log: colour-coded activity log.
-    Requires: pip install h5py (OSGeo4W Shell). Optional: pip install ras-commander for parallel runs.
+    Requires h5py: install via OSGeo4W Setup (Advanced Install, search h5py) for each QGIS version (3.x and 4.x); do not use pip (DLL conflict). Optional: pip install ras-commander for parallel runs.
+changelog=1.1.0 - Progress bar: a busy/progress indicator (with wait cursor, tabs locked) is shown while anything slow runs - project load, scans, result/terrain loading, plot data extraction (with percentage on large meshes), CSV export.
+    1.0.11 - Postprocess: Combined (single multi-axis chart) option, cursor read-out with map marker on profiles, WSE & terrain axis label, drawn sections / picked points auto-added to Name / location and Profile section lists.
+    1.0.10 - Postprocess: Time series (section or point; flow, velocity, depth, WSE with mean/max) and Profile (variable selection, terrain added to every plot, max envelope or time step); terrain = bed level (Cells Minimum Elevation); labels and CSV follow plan units (ft / m); CSV export.
+    1.0.9 - Postprocess: plot velocity, WSE vs terrain, depth or a section profile (chainage) for a cross-section; CSV export for all.
+    1.0.8 - Postprocess: cross-section can be a polyline (multi-vertex), drawn or from a line layer.
+    1.0.7 - Fix HDF CRS detection without RAS Commander (module-level h5py/numpy were undefined).
+    1.0.6 - Fix result colour classification and legend on QGIS 4 (Qt.PenStyle.NoPen, Qgis.MarkerShape).
+    1.0.5 - Installation guide: h5py via OSGeo4W Setup for QGIS 3.x and 4.x.
+    1.0.4 - Show the real h5py import error and Python path in the Info label.
+    1.0.3 - h5py lookup also checks vendor folders; clearer message when h5py is missing for the running QGIS version.
+    1.0.2 - Fix remaining Qt6 enums (QTextCursor.MoveOperation, MouseButton); QAction imported from QtGui.
+    1.0.1 - QGIS 4.x / Qt6 support: scoped Qt enums, Qgis.GeometryType, QMetaType fields, QtAgg matplotlib backend. Fixes crash on QGIS 4.2.
+    1.0.0 - Initial release.
 tracker=https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/issues
 repository=https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager
 tags=HEC-RAS,hydraulic,flood,2D,unsteady,results,civil engineering,hydrograph,animation

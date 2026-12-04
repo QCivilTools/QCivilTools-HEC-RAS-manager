@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
+import logging
 import os
 import shutil
-from qgis.PyQt.QtWidgets import QAction
+from qgis.PyQt.QtGui import QAction
 from qgis.PyQt.QtGui import QIcon
+
+_LOG = logging.getLogger(__name__)
 
 PLUGIN_DIR = os.path.dirname(__file__)
 
@@ -14,7 +17,7 @@ def _clear_pycache():
                 try:
                     shutil.rmtree(os.path.join(root, d))
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
 
 
 _clear_pycache()

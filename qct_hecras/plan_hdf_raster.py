@@ -10,10 +10,13 @@ Method: direct numpy pixel fill (no OGR, no Python per-pixel loops)
   4. Optional scipy uniform_filter for sub-pixel smoothing
   ~1-3 seconds for 10,000 cells regardless of raster resolution.
 """
+import logging
 import os
 import sys
 import re
 import numpy as np
+
+_LOG = logging.getLogger(__name__)
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 if _PLUGIN_DIR not in sys.path:
@@ -456,7 +459,7 @@ def find_plan_hdfs(prj_path):
                             title = ln.strip().split("=", 1)[1].strip()
                             break
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
         if os.path.isfile(hdf_path):
             seen.add(hdf_path)
             results.append({"plan_id": pid, "plan_title": title,

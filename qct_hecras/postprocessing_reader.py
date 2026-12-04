@@ -14,9 +14,12 @@ Structure (v1.3):
 Cell geometry (coordinates) are in the .g##.hdf companion file
 in the main project folder.
 """
+import logging
 import os
 import re
 import sys
+
+_LOG = logging.getLogger(__name__)
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 if _PLUGIN_DIR not in sys.path:
@@ -265,7 +268,7 @@ def read_projection_from_geom(geom_hdf_path):
         if result:
             return result
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
 
     # Fallback: direct HDF read
     h5py = _get_h5py()
@@ -299,7 +302,7 @@ def read_projection_from_geom(geom_hdf_path):
                             if isinstance(v, bytes):
                                 return v.decode("utf-8", "replace")
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
     return None
 
 
@@ -317,7 +320,7 @@ def read_projection_from_pp(pp_hdf_path):
                 if proj:
                     return proj.decode("utf-8") if isinstance(proj, bytes) else str(proj)
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
     # Try RC on the PP HDF
     try:
         from ras_commander.hdf.HdfBase import HdfBase
@@ -326,7 +329,7 @@ def read_projection_from_pp(pp_hdf_path):
         if result:
             return result
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
     # Fall back to geom HDF
     geom = find_geom_hdf(pp_hdf_path)
     if geom:

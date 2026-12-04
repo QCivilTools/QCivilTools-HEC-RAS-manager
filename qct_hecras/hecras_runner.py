@@ -7,6 +7,7 @@ Runs HEC-RAS plans via three engines (in priority order):
   3. RAS Controller (win32com) — legacy COM interface
 Author: Dat Vu | https://github.com/datmast-cmd
 """
+import logging
 import os
 import sys
 import time
@@ -15,6 +16,8 @@ import tempfile
 import threading
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal, QThread
+
+_LOG = logging.getLogger(__name__)
 
 # Ensure bundled ras_commander is importable
 # Try qct_hecras bundle first, then qct_ras_results bundle
@@ -58,7 +61,7 @@ def _setup_rc_path():
             import ras_commander  # noqa: F401,F811
             return True
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
     # Try scanning QGIS plugin paths
     try:
         from qgis.core import QgsApplication
@@ -76,7 +79,7 @@ def _setup_rc_path():
                 except ImportError:
                     sys.path.remove(pp)
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
     return False
 
 
@@ -249,7 +252,7 @@ class PlanRunner(QThread):
         capture_output captures both stdout AND stderr into pipes, which
         prevents HEC-RAS from attaching to the console and showing the TCU dialog.
         """
-        import subprocess
+        import subprocess  # nosec B404
         if not self.ras_exe or not os.path.isfile(self.ras_exe):
             self.emit_log(
                 "ERROR: RAS Executable path not set or file not found. "
@@ -262,9 +265,9 @@ class PlanRunner(QThread):
             # correctly handles paths with spaces on Windows without quoting.
             # capture_output=True: redirects both stdout+stderr to pipes,
             # preventing HEC-RAS GUI/TCU dialog from appearing.
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603
                 cmd,
-                shell=False,
+                shell=False,  # nosec B603
                 capture_output=True,
                 text=True,
                 cwd=os.path.dirname(run_prj))
@@ -301,7 +304,7 @@ class PlanRunner(QThread):
                     progid = f"RAS{ver}.HECRASController"
                     break
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
         if not progid:
             self.emit_log("ERROR: No RAS Controller COM object found.")
             return False
@@ -325,7 +328,7 @@ class PlanRunner(QThread):
                     if m:
                         self.emit_log(m)
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
             ras.Project_Close()
             self.emit_log("RAS Controller finished.")
             return True
@@ -334,7 +337,7 @@ class PlanRunner(QThread):
             try:
                 ras.Project_Close()
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
             return False
 
     # ── Temp folder helpers ───────────────────────────────────────────────────
@@ -354,7 +357,7 @@ class PlanRunner(QThread):
                 elif os.path.isdir(s):
                     shutil.copytree(s, d)
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
         prj_name = os.path.basename(self.prj_path)
         run_prj = os.path.join(tmp_dir, prj_name)
         self.emit_log(f"Project copied to temp ({os.path.basename(tmp_dir)})")

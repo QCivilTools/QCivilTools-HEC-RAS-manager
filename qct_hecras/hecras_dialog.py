@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-QCT HEC-RAS Manager — hecras_dialog.py  v2.0.0
+QCT HEC-RAS Manager — hecras_dialog.py  v1.1.0
 Combined: Project+Settings | Plan Editor | Run Manager | Result Viewer | Animate | Log
 Author: Dat Vu
 """
+import logging
 import os
 import sys
 import math
+import time
+import inspect
+import functools
+
+import numpy as np
 from datetime import datetime
 
 from qgis.PyQt.QtWidgets import (
@@ -16,13 +22,15 @@ from qgis.PyQt.QtWidgets import (
     QTextEdit, QSplitter, QGroupBox, QCheckBox, QSlider,
     QSpinBox, QProgressBar, QMessageBox, QScrollArea,
     QTextBrowser, QAbstractItemView, QComboBox, QGridLayout,
-    QFormLayout, QSizePolicy, QInputDialog,
+    QFormLayout, QSizePolicy, QInputDialog, QApplication,
 )
 from qgis.PyQt.QtCore import Qt, QSettings, QTimer
 from qgis.PyQt.QtGui import QTextCursor, QFont
 
 from .hecras_reader import parse_prj, find_project_file
 from .hecras_runner import MultiPlanRunManager
+
+_LOG = logging.getLogger(__name__)
 
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,12 +49,62 @@ def _log_level(msg):
 
 # ── H5py helper — requires system h5py installed via OSGeo4W Shell ────────────
 # Install once: open OSGeo4W Shell and run:  pip install h5py
+_H5PY_CACHE = {}
+
+
 def _get_h5py():
+    """Return the h5py module, or None.
+
+    Search order: normal import, then a ``vendor`` folder inside this plugin,
+    then the ``vendor`` folder of a sibling plugin (e.g. qct_ras_results).
+    Each QGIS major version (3.x / 4.x) has its own Python environment, so
+    h5py installed for QGIS 3 is NOT visible to QGIS 4 and vice versa.
+    """
+    if "mod" in _H5PY_CACHE:
+        return _H5PY_CACHE["mod"]
+    import os
+    import sys
+    mod = None
     try:
-        import h5py
-        return h5py
-    except ImportError:
-        return None
+        import h5py as mod
+    except Exception as exc:  # ImportError, DLL load or numpy ABI errors
+        _H5PY_CACHE["err"] = "%s: %s" % (type(exc).__name__, exc)
+        sys.modules.pop("h5py", None)
+        mod = None
+        here = os.path.dirname(os.path.abspath(__file__))
+        plugins = os.path.dirname(here)
+        cands = [os.path.join(here, "vendor")]
+        try:
+            for name in sorted(os.listdir(plugins)):
+                cands.append(os.path.join(plugins, name, "vendor"))
+        except OSError:
+            pass
+        for d in cands:
+            if not os.path.isdir(os.path.join(d, "h5py")):
+                continue
+            sys.path.insert(0, d)
+            try:
+                import h5py as mod
+                break
+            except Exception as exc:
+                _H5PY_CACHE["err"] = "%s: %s" % (type(exc).__name__, exc)
+                mod = None
+                sys.path.remove(d)
+                sys.modules.pop("h5py", None)
+    _H5PY_CACHE["mod"] = mod
+    return mod
+
+
+_H5PY_HELP = ("h5py not available for this QGIS version - open the OSGeo4W Shell "
+              "of THIS QGIS install (QGIS 4 and QGIS 3 have separate Python "
+              "environments), run: pip install h5py, then restart QGIS.")
+
+
+def _h5py_diag():
+    """Help text plus the real import error and the Python in use."""
+    import sys
+    err = _H5PY_CACHE.get("err", "")
+    return "%s\nImport error: %s\nPython: %s" % (_H5PY_HELP, err, sys.executable)
 
 # ── HDF reader functions (from ras_hdf_reader) ──────────────────────────────
 # These are module-level — HAS_RAS_COMMANDER resolved at import time
@@ -62,7 +120,8 @@ def _check_has_rc():
 
 
 HAS_RAS_COMMANDER = _check_has_rc()
-HAS_H5PY = _get_h5py() is not None   # resolve at import time
+h5py = _get_h5py()   # module-level handle used by the HDF helper functions
+HAS_H5PY = h5py is not None   # resolve at import time
 
 
 def get_projection(hdf_path):
@@ -71,20 +130,20 @@ def get_projection(hdf_path):
     if HAS_RAS_COMMANDER:
         try:
             from ras_commander.hdf.HdfBase import HdfBase
-            with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+            with h5py.File(hdf_path, "r") as hf:
                 crs = HdfBase.get_projection(hf)
                 if crs:
                     return str(crs)
         except BaseException:
             pass
     try:
-        with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+        with h5py.File(hdf_path, "r") as hf:
             # Try 1: root-level file attribute "Projection" (common location)
             proj_attr = hf.attrs.get("Projection")
             if proj_attr is not None:
                 if isinstance(proj_attr, bytes):
                     proj_attr = proj_attr.decode("utf-8", "replace")
-                if isinstance(proj_attr, np.ndarray):  # noqa: F821
+                if isinstance(proj_attr, np.ndarray):
                     proj_attr = proj_attr.tobytes().decode("utf-8", "replace").rstrip("\x00")
                 proj_attr = str(proj_attr).strip()
                 if proj_attr:
@@ -99,7 +158,7 @@ def get_projection(hdf_path):
             v = p[()]
             if isinstance(v, bytes):
                 return v.decode("utf-8", "replace")
-            if isinstance(v, np.ndarray):  # noqa: F821
+            if isinstance(v, np.ndarray):
                 return v.tobytes().decode("utf-8", "replace").rstrip("\x00")
             return str(v)
     except BaseException:
@@ -121,11 +180,11 @@ def read_cell_centroids(hdf_path, area_name):
         except BaseException:
             pass
     try:
-        with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+        with h5py.File(hdf_path, "r") as hf:
             c = hf.get(f"Geometry/2D Flow Areas/{area_name}/Cells Center Coordinate")
             if c is None:
                 return None, None
-            a = np.array(c)  # noqa: F821
+            a = np.array(c)
             return a[:, 0], a[:, 1]
     except BaseException:
         return None, None
@@ -142,7 +201,7 @@ def read_time_stamps(hdf_path):
     _TS_TIME = f"{_BASE}/Time"
     _PLAN_HDR = "Plan Data/Plan Information"
     try:
-        with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+        with h5py.File(hdf_path, "r") as hf:
             # Option 1: direct date-stamp strings
             ds = hf.get(_TS_DATE)
             if ds is not None and len(ds) > 0:
@@ -154,7 +213,7 @@ def read_time_stamps(hdf_path):
             t_ds = hf.get(_TS_TIME)
             if t_ds is not None:
                 import datetime as _dtime
-                times_hr = np.array(t_ds, dtype=np.float64)  # noqa: F821
+                times_hr = np.array(t_ds, dtype=np.float64)
                 start_dt = None
                 plan_g = hf.get(_PLAN_HDR)
                 if plan_g is not None:
@@ -171,7 +230,7 @@ def read_time_stamps(hdf_path):
                                 start_dt = _dtime.datetime.strptime(s, fmt)
                                 break
                             except Exception:
-                                pass
+                                _LOG.debug("Ignored error", exc_info=True)
                         if start_dt:
                             break
                 if start_dt:
@@ -180,21 +239,21 @@ def read_time_stamps(hdf_path):
                 else:
                     return [f"{h:.4f} hr" for h in times_hr]
     except Exception:
-        pass
+        _LOG.debug("Ignored error", exc_info=True)
     # Option 3: RAS Commander
     if HAS_RAS_COMMANDER:
         try:
             from ras_commander.hdf.HdfBase import HdfBase
             from ras_commander.hdf.HdfUtils import HdfUtils
-            with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+            with h5py.File(hdf_path, "r") as hf:
                 start = HdfBase.get_simulation_start_time(hf)
                 tp = f"{_BASE}/Time"
                 if tp in hf:
                     times = HdfUtils.convert_timesteps_to_datetimes(
-                        np.array(hf[tp][:]), start)  # noqa: F821
+                        np.array(hf[tp][:]), start)
                     return [str(t) for t in times]
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
     return []
 
 
@@ -220,7 +279,7 @@ def read_all_timeseries(hdf_path, area_name, variable):
         _T = ("Results/Unsteady/Output/Output Blocks/Base Output/"
               f"Unsteady Time Series/2D Flow Areas/{area_name}/{variable}")
         try:
-            with h5py.File(hdf_path, "r") as hf:  # noqa: F821
+            with h5py.File(hdf_path, "r") as hf:
                 ds = hf.get(_T)
                 if ds is not None:
                     result = _np.array(ds, dtype=_np.float32)
@@ -241,13 +300,15 @@ class _CrossSectionPickTool(object):
     """
     Built on QgsMapToolEmitPoint (QGIS\'s standard click-capture tool) rather
     than a hand-rolled QgsMapTool subclass, for reliable click handling across
-    QGIS versions. Captures exactly two canvasClicked signals, draws a rubber
-    band line as you click, then calls back with both points in project CRS.
+    QGIS versions. Captures canvasClicked signals and draws a rubber
+    band polyline as you click. Left-click adds vertices (2 or more); a
+    right-click finishes the polyline (or cancels if fewer than 2 points).
+    Calls back with all vertices in project CRS.
     """
 
-    def __init__(self, canvas, on_complete, on_cancel=None, log_fn=None):
+    def __init__(self, canvas, on_complete, on_cancel=None, log_fn=None, max_points=0):
         from qgis.gui import QgsMapToolEmitPoint, QgsRubberBand
-        from qgis.core import QgsWkbTypes
+        from qgis.core import Qgis
         from qgis.PyQt.QtGui import QColor as _QColor
 
         self.canvas = canvas
@@ -255,28 +316,36 @@ class _CrossSectionPickTool(object):
         self.on_cancel = on_cancel
         self.log_fn = log_fn or (lambda m, lvl: None)
         self.points = []
+        self.max_points = max_points   # 0 = unlimited (polyline), n = finish after n clicks
         self._prev_tool = canvas.mapTool()   # restore on completion/cancel
 
         self.tool = QgsMapToolEmitPoint(canvas)
-        self.rb = QgsRubberBand(canvas, QgsWkbTypes.LineGeometry)
+        self.rb = QgsRubberBand(canvas, Qgis.GeometryType.Line)
         self.rb.setColor(_QColor(255, 0, 0, 220))
         self.rb.setWidth(3)
 
         self.tool.canvasClicked.connect(self._on_click)
         canvas.setMapTool(self.tool)
-        self.log_fn("Cross-section pick tool armed — click point 1 on the map", "INFO")
+        self.log_fn("Map pick tool armed — " + (
+            "click the location" if max_points == 1
+            else "left-click vertices, right-click to finish"), "INFO")
 
     def _on_click(self, point, button):
         from qgis.PyQt.QtCore import Qt as _Qt
-        if button == _Qt.RightButton:
-            self._cancel()
+        if button == _Qt.MouseButton.RightButton:
+            if len(self.points) >= 2:
+                self._finish()
+            else:
+                self._cancel()
             return
         self.points.append((point.x(), point.y()))
         self.rb.addPoint(point, True)
         self.log_fn(
-            f"Cross-section click {len(self.points)}/2 at "
-            f"({point.x():.2f}, {point.y():.2f})", "INFO")
-        if len(self.points) >= 2:
+            f"Cross-section vertex {len(self.points)} at "
+            f"({point.x():.2f}, {point.y():.2f})"
+            + (" — right-click to finish"
+               if (len(self.points) >= 2 and not self.max_points) else ""), "INFO")
+        if self.max_points and len(self.points) >= self.max_points:
             self._finish()
 
     def _finish(self):
@@ -305,17 +374,35 @@ class _CrossSectionPickTool(object):
             else:
                 self.canvas.unsetMapTool(self.tool)
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
 
 
 # Backward-compatible alias
 CrossSectionMapTool = _CrossSectionPickTool
 
 
+def _with_busy(text):
+    """Decorator: show the busy/progress bar (and lock the tabs) while a slow method runs."""
+    def deco(fn):
+        params = [p for p in inspect.signature(fn).parameters.values()
+                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        n_pos = len(params) - 1   # excluding self; Qt may pass an extra 'checked' bool
+
+        @functools.wraps(fn)
+        def wrapper(self, *a, **k):
+            self._busy_begin(text)
+            try:
+                return fn(self, *a[:n_pos], **k)
+            finally:
+                self._busy_end()
+        return wrapper
+    return deco
+
+
 class HECRASDialog(QDialog):
 
     def __init__(self, iface=None, parent=None):
-        super().__init__(parent, Qt.Window)
+        super().__init__(parent, Qt.WindowType.Window)
         self.iface = iface
         self._project_data = None
         self._run_manager = None
@@ -331,12 +418,19 @@ class HECRASDialog(QDialog):
         self._pp_last_col_names = None
         self._pp_last_plan_name = None
         self._pp_last_xs_name = None
+        self._pp_last_mode = "series"      # "series" (vs time) or "profile" (vs chainage)
+        self._pp_panels = None
+        self._fh_point_xy = None
+        self._pp_last_profile = None
         # Track everything this plugin creates so it can be cleaned up on close
         self._qct_temp_paths = []   # temp file paths (CSV, GPKG, etc.)
         self._qct_temp_layer_ids = []   # QGIS layer ids added by this plugin
         self._anim_field = ""
         self._anim_stamps = []
         self._fh_drawn_line = None
+        self._pp_sections = []   # [(label, pts)] drawn / layer sections this session
+        self._pp_points = []     # [(label, (x, y))] picked points
+        self._pp_marker = None
         self._fh_maptool = None
         self._fh_xs_layer = None
         self._anim_index = 0
@@ -350,12 +444,50 @@ class HECRASDialog(QDialog):
         self._restore_settings()
 
     # ── Main layout ────────────────────────────────────────────────────────────
+    # ── Busy / progress indicator ────────────────────────────────────────────
+    def _busy_begin(self, text="Working…"):
+        """Show the progress bar, lock the tabs (no re-entrancy) and set a wait cursor."""
+        self._busy_depth = getattr(self, "_busy_depth", 0) + 1
+        self.busy_lbl.setText(text + " please wait")
+        if self._busy_depth == 1:
+            self.busy_bar.setRange(0, 0)
+            self.busy_bar.setVisible(True)
+            self.busy_lbl.setVisible(True)
+            self.tabs.setEnabled(False)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            self._busy_t = 0.0
+        QApplication.processEvents()
+
+    def _busy_end(self):
+        self._busy_depth = max(0, getattr(self, "_busy_depth", 1) - 1)
+        if self._busy_depth == 0:
+            self.busy_bar.setVisible(False)
+            self.busy_lbl.setVisible(False)
+            self.busy_bar.setRange(0, 0)
+            self.tabs.setEnabled(True)
+            QApplication.restoreOverrideCursor()
+
+    def _busy_progress(self, pct, text=None):
+        """Switch to a determinate bar (0-100 %) and keep the UI painting (throttled)."""
+        if getattr(self, "_busy_depth", 0) <= 0:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_busy_t", 0.0) < 0.08 and pct < 100:
+            return
+        self._busy_t = now
+        if self.busy_bar.maximum() == 0:
+            self.busy_bar.setRange(0, 100)
+        self.busy_bar.setValue(int(max(0, min(100, pct))))
+        if text:
+            self.busy_lbl.setText(f"{text} {int(pct)}%")
+        QApplication.processEvents()
+
     def _build_ui(self):
         ml = QVBoxLayout(self)
         ml.setContentsMargins(6, 6, 6, 6)
         ml.setSpacing(4)
 
-        splitter = QSplitter(Qt.Horizontal)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
 
         left = QWidget()
@@ -375,7 +507,19 @@ class HECRASDialog(QDialog):
         self._build_log_tab()        # Tab 7: Log
 
         self.status_lbl = QLabel("No project loaded.")
-        ll.addWidget(self.status_lbl)
+        _status_row = QHBoxLayout()
+        _status_row.addWidget(self.status_lbl, 1)
+        self.busy_lbl = QLabel("")
+        self.busy_lbl.setStyleSheet("color:#1f4e79;font-weight:bold;")
+        self.busy_lbl.setVisible(False)
+        _status_row.addWidget(self.busy_lbl)
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)           # indeterminate until a method reports progress
+        self.busy_bar.setMaximumHeight(14)
+        self.busy_bar.setMinimumWidth(220)
+        self.busy_bar.setVisible(False)
+        _status_row.addWidget(self.busy_bar)
+        ll.addLayout(_status_row)
 
         splitter.addWidget(left)
         self._help_browser, help_panel = self._build_help_panel()
@@ -419,7 +563,7 @@ class HECRASDialog(QDialog):
         lay.addWidget(self.lbl_project_info)
 
         # ── Plan tree (left) + details (right) ───────────────────────────────
-        hsplit = QSplitter(Qt.Horizontal)
+        hsplit = QSplitter(Qt.Orientation.Horizontal)
 
         # Left: plan tree
         tree_w = QWidget()
@@ -428,9 +572,9 @@ class HECRASDialog(QDialog):
         tl.addWidget(QLabel("Plans & Files:"))
         self.tree_plans = QTreeWidget()
         self.tree_plans.setHeaderLabels(["Name", "ID", "Exists"])
-        self.tree_plans.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree_plans.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.tree_plans.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tree_plans.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree_plans.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree_plans.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.tree_plans.setAlternatingRowColors(True)
         self.tree_plans.itemSelectionChanged.connect(self._on_tree_selection)
         tl.addWidget(self.tree_plans)
@@ -444,9 +588,9 @@ class HECRASDialog(QDialog):
         self.tbl_details = QTableWidget()
         self.tbl_details.setColumnCount(2)
         self.tbl_details.setHorizontalHeaderLabels(["Property", "Value"])
-        self.tbl_details.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.tbl_details.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.tbl_details.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_details.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_details.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl_details.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_details.setAlternatingRowColors(True)
         self.tbl_details.verticalHeader().setVisible(False)
         dl.addWidget(self.tbl_details)
@@ -503,7 +647,7 @@ class HECRASDialog(QDialog):
         sel_row = QHBoxLayout()
         sel_row.addWidget(QLabel("Plan:"))
         self.pe_combo = QComboBox()
-        self.pe_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.pe_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.pe_combo.currentIndexChanged.connect(self._on_pe_plan_selected)
         sel_row.addWidget(self.pe_combo)
         btn_new = QPushButton("+ New Plan")
@@ -528,12 +672,12 @@ class HECRASDialog(QDialog):
         raw_tab = QWidget()
         raw_tab_lay = QVBoxLayout(raw_tab)
         raw_tab_lay.setContentsMargins(0, 4, 0, 0)
-        edit_split = QSplitter(Qt.Horizontal)
+        edit_split = QSplitter(Qt.Orientation.Horizontal)
         edit_split.setChildrenCollapsible(False)
 
         # Left: raw text editor
         self.pe_raw = QTextEdit()
-        self.pe_raw.setLineWrapMode(QTextEdit.NoWrap)
+        self.pe_raw.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self.pe_raw.setFont(QFont("Consolas", 9))
         self.pe_raw.setPlaceholderText(
             "Load a project first, then select a plan to edit its raw content here.\n\n"
@@ -686,12 +830,12 @@ class HECRASDialog(QDialog):
         self.tbl_run_plans.setHorizontalHeaderLabels(
             ["Run", "Plan Title", "Short ID", "Flow Type", "Status"])
         hh = self.tbl_run_plans.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self.tbl_run_plans.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_run_plans.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_run_plans.setAlternatingRowColors(True)
         self.tbl_run_plans.setMaximumHeight(180)
         lay.addWidget(self.tbl_run_plans)
@@ -814,11 +958,11 @@ class HECRASDialog(QDialog):
         pl = QFormLayout(pg)
         pl.setSpacing(6)
         self.rv_plan_combo = QComboBox()
-        self.rv_plan_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.rv_plan_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.rv_plan_combo.currentIndexChanged.connect(self._rv_on_plan_changed)
         pl.addRow("Plan:", self.rv_plan_combo)
         self.rv_area_combo = QComboBox()
-        self.rv_area_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.rv_area_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         pl.addRow("2D Flow Area:", self.rv_area_combo)
         self.rv_info_lbl = QLabel("—")
         self.rv_info_lbl.setWordWrap(True)
@@ -844,7 +988,7 @@ class HECRASDialog(QDialog):
         self.rv_var_combo.currentIndexChanged.connect(self._rv_on_var_changed)
         vgl.addRow("Variable:", self.rv_var_combo)
         self.rv_time_combo = QComboBox()
-        self.rv_time_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.rv_time_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         vgl.addRow("Time step:", self.rv_time_combo)
         self.rv_thresh = QLineEdit("0.003")
         self.rv_thresh.setFixedWidth(80)
@@ -983,7 +1127,7 @@ class HECRASDialog(QDialog):
             from qgis.PyQt.QtGui import QColor
 
             provider = layer.dataProvider()
-            stats = provider.bandStatistics(1, QgsRasterBandStats.All, layer.extent(), 0)
+            stats = provider.bandStatistics(1, QgsRasterBandStats.Stats.All, layer.extent(), 0)
             data_min, data_max = stats.minimumValue, stats.maximumValue
             if data_min == data_max:
                 return
@@ -1061,9 +1205,9 @@ class HECRASDialog(QDialog):
 
             shader = QgsRasterShader()
             color_ramp = QgsColorRampShader()
-            color_ramp.setColorRampType(QgsColorRampShader.Discrete
+            color_ramp.setColorRampType(QgsColorRampShader.Type.Discrete
                                         if items[-1].label.startswith(">")
-                                        else QgsColorRampShader.Interpolated)
+                                        else QgsColorRampShader.Type.Interpolated)
             color_ramp.setClip(True)
             color_ramp.setColorRampItemList(items)
             shader.setRasterShaderFunction(color_ramp)
@@ -1106,6 +1250,7 @@ class HECRASDialog(QDialog):
         if p:
             self.rv_rasmap_path.setText(p)
 
+    @_with_busy("Scanning terrain…")
     def _rv_scan_terrain(self):
         """Scan the .rasmap file for terrain layer entries.
 
@@ -1171,6 +1316,7 @@ class HECRASDialog(QDialog):
             f"({'exists' if chosen['exists'] else 'MISSING/unsupported'})",
             "INFO" if chosen["exists"] else "WARNING")
 
+    @_with_busy("Loading terrain…")
     def _rv_load_terrain(self):
         """Load the scanned terrain .vrt/.tif as a QGIS raster layer.
 
@@ -1273,12 +1419,12 @@ class HECRASDialog(QDialog):
             return
 
         try:
-            import subprocess
+            import subprocess  # nosec B404
             # Use list form (no shell=True) — avoids shell injection risk and
             # correctly handles paths with spaces on Windows without quoting.
             self.append_log(
                 f"Launching RASMapper: {mapper_exe} {rasmap}", "INFO")
-            subprocess.Popen(
+            subprocess.Popen(  # nosec B603
                 [mapper_exe, rasmap],
                 cwd=os.path.dirname(rasmap))
             self.append_log(
@@ -1375,7 +1521,7 @@ class HECRASDialog(QDialog):
                         self.rv_load_btn.setEnabled(True)
                         used_rc = True
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
 
         if used_rc:
             return
@@ -1386,8 +1532,7 @@ class HECRASDialog(QDialog):
             h5py = _get_h5py()
             if not h5py:
                 self.rv_info_lbl.setText(
-                    "h5py not available — install qct_ras_results plugin "
-                    "which includes bundled h5py.")
+                    _h5py_diag())
                 self.rv_load_btn.setEnabled(False)
                 return
             self.rv_info_lbl.setText("Could not read HDF structure.")
@@ -1422,30 +1567,127 @@ class HECRASDialog(QDialog):
             self.pp_area_combo.addItem(a, a)
 
     def _fh_on_type_changed(self, idx):
-        """idx 0 = Draw on map, 1 = Reference Line, 2 = SA/2D Conn, 3 = Face Flow."""
+        """idx 0 = Section, 1 = Reference Line, 2 = SA/2D Conn, 3 = Face Flow, 4 = Point."""
         is_draw = (idx == 0)
+        is_point = (idx == 4)
         self.btn_fh_draw.setVisible(is_draw)
         self.btn_fh_use_layer.setVisible(is_draw)
-        self.btn_fh_scan.setVisible(not is_draw)
+        self.btn_fh_point.setVisible(is_point)
+        self.btn_fh_scan.setVisible(idx in (1, 2, 3))
         # NOTE: do NOT disable fh_name_combo — on some Qt/PyQt builds a disabled
         # QComboBox's currentData() unreliably returns None even after addItem()
         # with valid userData. Leave it enabled; it's read-only in practice since
         # items are always set programmatically, never typed by the user.
-        if is_draw:
-            self.fh_name_combo.clear()
-            self.fh_name_combo.addItem("(draw a line on the map, or pick an existing layer)", None)
+        self._pp_refresh_locations()
 
+    def _pp_fill_combo(self, cb, entries, kind, placeholder, current):
+        """Fill a combo with (label, value) entries; select the one equal to current."""
+        cb.blockSignals(True)
+        cb.clear()
+        if entries:
+            sel = len(entries) - 1
+            for i, (lbl, val) in enumerate(entries):
+                cb.addItem(lbl, (kind, val))
+                if current is not None and val is current:
+                    sel = i
+            cb.setCurrentIndex(sel)
+        else:
+            cb.addItem(placeholder, None)
+        cb.blockSignals(False)
+
+    def _pp_refresh_locations(self):
+        """Rebuild the Profile section list and the Name / location list."""
+        self._pp_fill_combo(self.pf_section_combo, self._pp_sections, "drawn",
+                            "(draw a section on the map, or pick an existing layer)",
+                            self._fh_drawn_line)
+        idx = self.fh_type_combo.currentIndex()
+        if idx == 0:
+            self._pp_fill_combo(self.fh_name_combo, self._pp_sections, "drawn",
+                                "(draw a section on the map, or pick an existing layer)",
+                                self._fh_drawn_line)
+        elif idx == 4:
+            self._pp_fill_combo(self.fh_name_combo, self._pp_points, "point",
+                                "(click 'Pick point on map')", self._fh_point_xy)
+
+    def _pp_on_name_changed(self, _i):
+        data = self.fh_name_combo.currentData()
+        if not data:
+            return
+        if data[0] == "drawn":
+            self._fh_drawn_line = data[1]
+            self.pf_section_combo.blockSignals(True)
+            self.pf_section_combo.setCurrentIndex(self.fh_name_combo.currentIndex())
+            self.pf_section_combo.blockSignals(False)
+        elif data[0] == "point":
+            self._fh_point_xy = data[1]
+
+    def _pp_on_pf_section_changed(self, _i):
+        data = self.pf_section_combo.currentData()
+        if not data:
+            return
+        self._fh_drawn_line = data[1]
+        if self.fh_type_combo.currentIndex() == 0:
+            self.fh_name_combo.blockSignals(True)
+            self.fh_name_combo.setCurrentIndex(self.pf_section_combo.currentIndex())
+            self.fh_name_combo.blockSignals(False)
+
+    def _pp_set_section(self, pts, label):
+        """Add a drawn / layer section (project CRS), make it the active one and show it in
+        both tabs. Switches Location to Section so the next plot uses it automatically."""
+        n = len(self._pp_sections) + 1
+        text = (f"{n}. {label} ({len(pts)} vertices): ({pts[0][0]:.1f},{pts[0][1]:.1f}) → "
+                f"({pts[-1][0]:.1f},{pts[-1][1]:.1f})")
+        self._pp_sections.append((text, pts))
+        del self._pp_sections[:-30]
+        self._fh_drawn_line = pts
+        if self.fh_type_combo.currentIndex() != 0:
+            self.fh_type_combo.setCurrentIndex(0)   # triggers refresh
+        else:
+            self._pp_refresh_locations()
+
+    def _fh_start_point(self):
+        """Activate map tool: one click on the canvas picks the point."""
+        if not self.iface:
+            self.fh_status.setText("⚠ Map canvas not available.")
+            return
+        if not self.pp_plan_combo.currentData():
+            self.fh_status.setText("⚠ Select a plan first.")
+            return
+        self.fh_status.setText("🎯 Click a location on the map (right-click to cancel)…")
+        canvas = self.iface.mapCanvas()
+
+        def _done(pts):
+            self._fh_point_xy = pts[0]
+            self._pp_points.append(
+                (f"{len(self._pp_points) + 1}. Point ({pts[0][0]:.1f}, {pts[0][1]:.1f})", pts[0]))
+            del self._pp_points[:-30]
+            if self.fh_type_combo.currentIndex() != 4:
+                self.fh_type_combo.setCurrentIndex(4)
+            else:
+                self._pp_refresh_locations()
+            self.fh_status.setText("✅ Point picked. Tick variables and click 'Plot time series'.")
+            self.activateWindow()
+            self.raise_()
+
+        def _cancel():
+            self.fh_status.setText("Point picking cancelled.")
+
+        self._fh_maptool = _CrossSectionPickTool(
+            canvas, _done, _cancel, log_fn=self.append_log, max_points=1)
+
+    @_with_busy("Reading layer…")
     def _fh_use_existing_layer(self):
         """Let the user pick an existing line layer in the project as the cross-section."""
-        from qgis.core import QgsProject, QgsWkbTypes
+        from qgis.core import QgsProject, Qgis
 
         line_layers = []
         for lyr_id, lyr in QgsProject.instance().mapLayers().items():
             try:
                 if lyr.type() == lyr.VectorLayer and \
-                   lyr.geometryType() == QgsWkbTypes.LineGeometry:
+                   lyr.geometryType() == Qgis.GeometryType.Line:
                     line_layers.append(lyr)
             except Exception:
+                _LOG.debug("Ignored error", exc_info=True)
                 continue
 
         if not line_layers:
@@ -1483,8 +1725,8 @@ class HECRASDialog(QDialog):
             self.fh_status.setText("⚠ Selected feature has no geometry.")
             return
 
-        # Extract first and last vertex of the line (works for simple 2-point or
-        # multi-vertex lines — uses endpoints as the cross-section line)
+        # Use ALL vertices of the line (polyline cross-section; first part only
+        # for multipart geometries)
         if geom.isMultipart():
             parts = geom.asMultiPolyline()
             verts = parts[0] if parts else []
@@ -1494,8 +1736,7 @@ class HECRASDialog(QDialog):
             self.fh_status.setText("⚠ Line geometry has fewer than 2 vertices.")
             return
 
-        p1, p2 = verts[0], verts[-1]
-        pts_layer_crs = [(p1.x(), p1.y()), (p2.x(), p2.y())]
+        pts_layer_crs = [(v.x(), v.y()) for v in verts]
 
         # Transform from the layer's own CRS into the project CRS (same CRS
         # _fh_extract expects, matching what _fh_start_draw produces from the canvas)
@@ -1516,19 +1757,13 @@ class HECRASDialog(QDialog):
             except Exception as e_xf:
                 self.append_log(f"Layer CRS transform failed: {e_xf}", "WARNING")
 
-        self._fh_drawn_line = pts_proj_crs
-        self.fh_name_combo.clear()
-        self.fh_name_combo.addItem(
-            f"From layer '{sel_lyr.name()}': "
-            f"({pts_proj_crs[0][0]:.1f},{pts_proj_crs[0][1]:.1f}) → "
-            f"({pts_proj_crs[1][0]:.1f},{pts_proj_crs[1][1]:.1f})",
-            ("drawn", pts_proj_crs))
+        self._pp_set_section(pts_proj_crs, f"From layer '{sel_lyr.name()}'")
         self.fh_status.setText(
             f"✅ Using line from '{sel_lyr.name()}'. "
             f"Click '📊 Plot' to extract and plot the flow hydrograph.")
 
     def _fh_start_draw(self):
-        """Activate map tool: user clicks two points on canvas to define cross-section."""
+        """Activate map tool: user clicks 2+ vertices on canvas (right-click finishes)."""
         if not self.iface:
             self.fh_status.setText("⚠ Map canvas not available.")
             return
@@ -1538,22 +1773,18 @@ class HECRASDialog(QDialog):
             return
 
         self.fh_status.setText(
-            "✏ Click point 1 on the map, then click point 2 to finish "
-            "(right-click to cancel)…")
+            "✏ Left-click vertices on the map (2 or more); right-click to finish "
+            "(right-click with fewer than 2 points cancels)…")
         canvas = self.iface.mapCanvas()
 
         def _on_complete(pts):
             try:
-                self._fh_drawn_line = pts   # [(x1,y1), (x2,y2)] in project CRS
-                self.fh_name_combo.clear()
-                self.fh_name_combo.addItem(
-                    f"Drawn line: ({pts[0][0]:.1f},{pts[0][1]:.1f}) → "
-                    f"({pts[1][0]:.1f},{pts[1][1]:.1f})", ("drawn", pts))
+                self._pp_set_section(pts, "Drawn section")
                 self.append_log(
                     f"Combo populated: count={self.fh_name_combo.count()}, "
                     f"currentData={self.fh_name_combo.currentData()}", "INFO")
                 self.fh_status.setText(
-                    "✅ Cross-section drawn. Click '📊 Plot' to extract and plot the flow hydrograph.")
+                    "✅ Section drawn. Use 'Plot time series' or the Profile tab to plot it.")
             except Exception as e_combo:
                 import traceback as _tb
                 self.append_log(
@@ -1574,7 +1805,7 @@ class HECRASDialog(QDialog):
                     xs_lyr.setCrs(QgsProject.instance().crs())
                 feat = QgsFeature()
                 feat.setGeometry(QgsGeometry.fromPolylineXY(
-                    [QgsPointXY(pts[0][0], pts[0][1]), QgsPointXY(pts[1][0], pts[1][1])]))
+                    [QgsPointXY(px, py) for (px, py) in pts]))
                 xs_lyr.dataProvider().addFeature(feat)
                 xs_lyr.updateExtents()
                 sym = xs_lyr.renderer().symbol()
@@ -1589,11 +1820,12 @@ class HECRASDialog(QDialog):
             self.raise_()
 
         def _on_cancel():
-            self.fh_status.setText("Cross-section drawing cancelled (right-click).")
+            self.fh_status.setText("Cross-section drawing cancelled (right-click before 2 vertices).")
 
         self._fh_maptool = _CrossSectionPickTool(
             canvas, _on_complete, _on_cancel, log_fn=self.append_log)
 
+    @_with_busy("Scanning HDF…")
     def _fh_scan(self):
         """Scan the selected plan HDF for reference lines, SA/2D connections, face data."""
         p = self.pp_plan_combo.currentData()
@@ -1603,7 +1835,7 @@ class HECRASDialog(QDialog):
         hdf_path = p["hdf_path"]
         h5py = _get_h5py()
         if not h5py:
-            self.fh_status.setText("⚠ h5py not available — pip install h5py in OSGeo4W Shell")
+            self.fh_status.setText("⚠ " + _h5py_diag())
             return
 
         _TS = ("Results/Unsteady/Output/Output Blocks/Base Output"
@@ -1686,7 +1918,8 @@ class HECRASDialog(QDialog):
             self.fh_status.setText(f"❌ Scan error: {e}")
             self.append_log(f"Flow scan error: {e}", "ERROR")
 
-    def _fh_extract(self):
+    @_with_busy("Extracting plot data…")
+    def _fh_extract(self, mode="series"):
         """Extract flow hydrograph and load as a QGIS non-spatial table + export CSV."""
         p = self.pp_plan_combo.currentData()
         if not p:
@@ -1697,8 +1930,15 @@ class HECRASDialog(QDialog):
             self.fh_status.setText("⚠ h5py not available.")
             return
 
-        item_data = self.fh_name_combo.currentData()
-        if item_data is None:
+        if mode == "profile":
+            if not getattr(self, "_fh_drawn_line", None):
+                self.fh_status.setText(
+                    "⚠ No section defined yet. Draw one or pick a line layer first.")
+                return
+            item_data = ("drawn", self._fh_drawn_line)
+        else:
+            item_data = self.fh_name_combo.currentData()
+        if item_data is None and mode != "profile":
             # Fallback read path — currentData() can be unreliable on some
             # Qt builds; try itemData(currentIndex()) directly as well.
             idx_cur = self.fh_name_combo.currentIndex()
@@ -1716,12 +1956,17 @@ class HECRASDialog(QDialog):
             self.append_log(
                 "Using self._fh_drawn_line directly (combo data was unavailable)",
                 "INFO")
+        if item_data is None and self.fh_type_combo.currentIndex() == 4 \
+           and getattr(self, "_fh_point_xy", None):
+            item_data = ("point", self._fh_point_xy)
         if item_data is None:
             src_type_check = self.fh_type_combo.currentIndex()
             if src_type_check == 0:
                 self.fh_status.setText(
-                    "⚠ No cross-section defined yet. Click '✏ Draw cross-section on map' "
+                    "⚠ No section defined yet. Click '✏ Draw section on map' "
                     "or '📍 Use existing layer' first.")
+            elif src_type_check == 4:
+                self.fh_status.setText("⚠ No point yet. Click '🎯 Pick point on map' first.")
             else:
                 self.fh_status.setText("⚠ No valid source selected — run Scan first.")
             return
@@ -1729,14 +1974,30 @@ class HECRASDialog(QDialog):
         hdf_path = p["hdf_path"]
         plan_name = p.get("plan_title", "Plan")
         area = self.pp_area_combo.currentText()
-        src_type = self.fh_type_combo.currentIndex()
+        src_type = 0 if mode == "profile" else self.fh_type_combo.currentIndex()
         ds_path, name = item_data
         _TS = ("Results/Unsteady/Output/Output Blocks/Base Output"
                "/Unsteady Time Series")
+        want_flow = self.pp_chk_flow.isChecked() or mode == "profile"
+        want_vel = self.pp_chk_vel.isChecked() and mode != "profile"
+        want_depth = self.pp_chk_depth.isChecked() and mode != "profile"
+        want_wse = self.pp_chk_wse.isChecked() and mode != "profile"
+        if mode == "series":
+            if not (want_flow or want_vel or want_depth or want_wse):
+                self.fh_status.setText("⚠ Tick at least one variable (Flow, Velocity, Depth, WSE).")
+                return
+            if src_type in (1, 2, 3) and not want_flow:
+                self.fh_status.setText(
+                    "⚠ Reference lines, connections and Face Flow only provide Flow — tick Flow.")
+                return
+        xs_label = ("Point" if src_type == 4
+                    else name if isinstance(name, str) else "Cross-section")
+        self._pp_panels = None
 
         try:
             import numpy as _np
             with h5py.File(hdf_path, "r") as hf:
+                self._pp_set_units(hf)
                 # ── Read timestamps ───────────────────────────────────────────
                 stamps = []
                 ds_ts = hf.get(f"{_TS}/Time Date Stamp")
@@ -1856,9 +2117,10 @@ class HECRASDialog(QDialog):
                     fp_coord_check = _np.array(g["FacePoints Coordinate"], dtype=_np.float64)
                     mesh_x0, mesh_x1 = fp_coord_check[:, 0].min(), fp_coord_check[:, 0].max()
                     mesh_y0, mesh_y1 = fp_coord_check[:, 1].min(), fp_coord_check[:, 1].max()
-                    (lx1, ly1), (lx2, ly2) = line_pts_hdf
-                    line_x0, line_x1 = min(lx1, lx2), max(lx1, lx2)
-                    line_y0, line_y1 = min(ly1, ly2), max(ly1, ly2)
+                    _lxs = [q[0] for q in line_pts_hdf]
+                    _lys = [q[1] for q in line_pts_hdf]
+                    line_x0, line_x1 = min(_lxs), max(_lxs)
+                    line_y0, line_y1 = min(_lys), max(_lys)
                     # Check for any bbox overlap (with small buffer)
                     buf = max(mesh_x1 - mesh_x0, mesh_y1 - mesh_y0) * 0.01
                     _x_ok = mesh_x0 - buf <= line_x1 and line_x0 <= mesh_x1 + buf
@@ -1898,7 +2160,6 @@ class HECRASDialog(QDialog):
                     normals_len = _np.array(g["Faces NormalUnitVector and Length"], dtype=_np.float64)
                     face_normal = normals_len[:, :2]   # unit normal (nx, ny)
 
-                    (x1, y1), (x2, y2) = line_pts_hdf
                     # Drawn-line direction vector and crossing test via segment intersection
 
                     def _seg_intersect(p1, p2, p3, p4):
@@ -1911,44 +2172,54 @@ class HECRASDialog(QDialog):
                         d4 = cross(p1, p2, p4)
                         return ((d1 * d2 < 0) and (d3 * d4 < 0))
 
-                    drawn_p1, drawn_p2 = (x1, y1), (x2, y2)
                     crossed_faces = []
                     crossed_sign = []   # +1 = flow in official HEC-RAS positive direction
-                    crossed_width = []   # intersected width per face (full face length;
-                    # a straight drawn line crosses a straight face
-                    # segment at exactly one point, so the entire
-                    # face contributes its full length to flow —
-                    # "partial length" only applies to angled/curved
-                    # breaklines, which this simple two-point line
-                    # tool doesn't produce)
-                    line_dx, line_dy = (x2 - x1), (y2 - y1)
+                    crossed_width = []   # full face length per crossed face
                     # Official HEC-RAS convention: positive flow passes through the
                     # profile line from LEFT to RIGHT when looking in the direction
-                    # of travel from point 1 to point 2 (i.e. looking "downstream"
-                    # along the drawn line). In standard map coordinates (X=east,
-                    # Y=north), "right of direction of travel" is a CLOCKWISE
-                    # rotation of the travel vector by 90°: (dx,dy) -> (dy,-dx).
-                    right_x, right_y = line_dy, -line_dx
+                    # of travel (first vertex -> last vertex). In map coordinates
+                    # (X=east, Y=north) "right of travel" is a CLOCKWISE rotation of
+                    # the segment vector by 90 degrees: (dx,dy) -> (dy,-dx). For a
+                    # polyline the right-hand vector is taken per crossed segment.
+                    segs = []
+                    crossed_dist = []   # chainage (m) of each crossing along the polyline
+                    cum_len = 0.0
+                    for k in range(len(line_pts_hdf) - 1):
+                        (sx1, sy1), (sx2, sy2) = line_pts_hdf[k], line_pts_hdf[k + 1]
+                        seg_len = math.hypot(sx2 - sx1, sy2 - sy1)
+                        segs.append(((sx1, sy1), (sx2, sy2), (sy2 - sy1, -(sx2 - sx1)),
+                                     cum_len, seg_len))
+                        cum_len += seg_len
+                    self._pp_line_len = cum_len
 
                     n_faces = face_fp_idx.shape[0]
                     for fi in range(n_faces):
+                        if fi % 2000 == 0:
+                            self._busy_progress(100.0 * fi / max(1, n_faces), "Finding crossed faces")
                         fp1_idx, fp2_idx = face_fp_idx[fi, 0], face_fp_idx[fi, 1]
                         if fp1_idx < 0 or fp2_idx < 0:
                             continue
                         fpx1, fpy1 = fp_coord[fp1_idx]
                         fpx2, fpy2 = fp_coord[fp2_idx]
-                        if _seg_intersect(drawn_p1, drawn_p2, (fpx1, fpy1), (fpx2, fpy2)):
-                            crossed_faces.append(fi)
-                            # Sign: +1 if this face's normal points to the RIGHT of
-                            # the drawn line's direction (point1->point2), matching
-                            # HEC-RAS's "left to right looking downstream" convention.
-                            dot = face_normal[fi, 0] * right_x + face_normal[fi, 1] * right_y
-                            crossed_sign.append(1.0 if dot >= 0 else -1.0)
-                            crossed_width.append(normals_len[fi, 2])   # full face length
+                        for (sp1, sp2, (right_x, right_y), seg_c0, seg_len) in segs:
+                            if _seg_intersect(sp1, sp2, (fpx1, fpy1), (fpx2, fpy2)):
+                                crossed_faces.append(fi)
+                                _da = ((fpx2 - fpx1) * (sp1[1] - fpy1)
+                                       - (fpy2 - fpy1) * (sp1[0] - fpx1))
+                                _db = ((fpx2 - fpx1) * (sp2[1] - fpy1)
+                                       - (fpy2 - fpy1) * (sp2[0] - fpx1))
+                                _tt = _da / (_da - _db) if (_da - _db) != 0 else 0.0
+                                crossed_dist.append(seg_c0 + _tt * seg_len)
+                                # +1 if the face normal points to the RIGHT of the
+                                # crossed segment's direction of travel.
+                                dot = face_normal[fi, 0] * right_x + face_normal[fi, 1] * right_y
+                                crossed_sign.append(1.0 if dot >= 0 else -1.0)
+                                crossed_width.append(normals_len[fi, 2])
+                                break   # count each face once, even at a bend
 
                     if not crossed_faces:
                         self.fh_status.setText(
-                            "⚠ Drawn line does not cross any 2D mesh faces. "
+                            "⚠ Cross-section does not cross any 2D mesh faces. "
                             "Make sure the line passes through the flow area and try again.")
                         return
 
@@ -1961,10 +2232,42 @@ class HECRASDialog(QDialog):
 
                     flow_arr = None
 
+                    dist_arr = _np.array(crossed_dist, dtype=_np.float64)
+                    width_arr = _np.array(crossed_width, dtype=_np.float64)
+                    if mode == "profile":
+                        prof = self._pp_section_profile(
+                            hf, g, area, sel, signs, width_arr, dist_arr,
+                            _TS, self.fh_profile_step.value())
+                        if prof is None:
+                            return
+                        prof["combined"] = self.pf_chk_combined.isChecked()
+                        prof["map_pts"] = name if isinstance(name, list) else None
+                        prof["total_len"] = getattr(self, "_pp_line_len", 0.0)
+                        prof["sel"] = {
+                            "flow": self.pf_chk_flow.isChecked(),
+                            "velocity": self.pf_chk_vel.isChecked(),
+                            "depth": self.pf_chk_depth.isChecked(),
+                            "wse": self.pf_chk_wse.isChecked(),
+                            "terrain": self.pf_chk_terrain.isChecked()}
+                        if not any(prof["sel"].values()):
+                            self.fh_status.setText("⚠ Tick at least one variable (or Terrain).")
+                            return
+                        prof["flow_note"] = self._pp_u(prof["flow_note"])
+                        prof["velocity_note"] = self._pp_u(prof["velocity_note"])
+                        self._pp_last_profile = prof
+                        self._pp_last_mode = "profile"
+                        self._pp_last_plan_name = plan_name
+                        self._pp_last_xs_name = xs_label
+                        self._pp_plot_profile(prof, f"{plan_name} — section profile")
+                        self.fh_status.setText(
+                            f"✅ Profile plotted ({len(sel)} faces). "
+                            f"Use '📄 Save data as CSV' to export.")
+                        return
+
                     # Priority 1: Face Flow (m3/s) - direct sum, most accurate.
                     # Q = sum(Q_f), no calculation needed.
                     ds_ff = hf.get(f"{_TS}/2D Flow Areas/{area}/Face Flow")
-                    if ds_ff is not None:
+                    if flow_arr is None and ds_ff is not None:
                         ff = _np.array(ds_ff, dtype=_np.float64)
                         if ff.shape[0] > ff.shape[1]:
                             ff = ff.T   # ensure (nTime, nFaces)
@@ -2125,7 +2428,7 @@ class HECRASDialog(QDialog):
                                 "table and/or Face Water Surface not in this HDF. "
                                 "Results may differ from RAS Mapper.", "WARNING")
 
-                    if flow_arr is None:
+                    if flow_arr is None and want_flow:
                         ts_group = hf.get(f"{_TS}/2D Flow Areas/{area}")
                         ts_keys = list(ts_group.keys()) if ts_group is not None else []
                         geom_keys = [k for k in g.keys()
@@ -2139,6 +2442,36 @@ class HECRASDialog(QDialog):
                             f"  Geometry keys (Face/Area/Cell) for '{area}': {geom_keys}",
                             "ERROR")
                         return
+
+                    # Assemble the requested series: total Q plus velocity / depth / WSE
+                    cols, names_, panels_ = [], [], []
+                    if want_flow and flow_arr is not None:
+                        cols.append(flow_arr[:, 0])
+                        names_.append(col_names[0])
+                        panels_.append(("Flow (m³/s)", [0]))
+                    if want_vel or want_depth or want_wse:
+                        extra = self._pp_section_vars(
+                            hf, g, area, sel, width_arr, (want_vel, want_depth, want_wse),
+                            (self.pp_chk_mean.isChecked(), self.pp_chk_max.isChecked()),
+                            _TS, _subsample_time)
+                        if extra is None:
+                            return
+                        ecols, enames, epanels = extra
+                        off = len(cols)
+                        cols += ecols
+                        names_ += enames
+                        panels_ += [(yl, [i + off for i in ix]) for yl, ix in epanels]
+                    flow_arr = _np.column_stack(cols)
+                    col_names = names_
+                    self._pp_panels = panels_
+
+                elif src_type == 4:   # Point (nearest cell)
+                    res = self._pp_point_series(
+                        hf, area, name, hdf_path, _TS, _subsample_time,
+                        (want_flow, want_vel, want_depth, want_wse))
+                    if res is None:
+                        return
+                    flow_arr, col_names, self._pp_panels = res
 
                 elif src_type == 1:   # Reference line
                     grp = hf.get(f"{ds_path}/{name}")
@@ -2190,6 +2523,10 @@ class HECRASDialog(QDialog):
                 if flow_arr is None:
                     self.fh_status.setText("❌ Could not read flow dataset from HDF.")
                     return
+                if self._pp_panels is None:
+                    self._pp_panels = [("Flow (m³/s)", list(range(flow_arr.shape[1])))]
+                self._pp_panels = [(self._pp_u(yl), ix) for yl, ix in self._pp_panels]
+                col_names = [self._pp_u(c) for c in col_names]
 
                 # Catch-all subsampling for source types that read flow_arr
                 # directly (Reference Line, SA/2D Connection) without going
@@ -2206,16 +2543,17 @@ class HECRASDialog(QDialog):
 
             # ── Store extracted data for plotting + optional CSV save ─────────
             # (No QGIS table layer is created — results go straight to the graph.
-            # Use the "Save flow data as CSV" button to export if needed.)
+            # Use the "Save data as CSV" button to export if needed.)
+            self._pp_last_mode = "series"
             self._pp_last_stamps = stamps
             self._pp_last_flow_arr = flow_arr
             self._pp_last_col_names = col_names
             self._pp_last_plan_name = plan_name
-            self._pp_last_xs_name = name if isinstance(name, str) else "Cross-section"
+            self._pp_last_xs_name = xs_label
 
             self.fh_status.setText(
                 f"✅ {n_ts} timestep(s) plotted below. "
-                f"Use '💾 Save flow data as CSV' to export.")
+                f"Use '📄 Save data as CSV' to export.")
             self.append_log(
                 f"Flow hydrograph extracted: {n_ts} steps, {flow_arr.shape[1]} column(s)",
                 "SUCCESS")
@@ -2223,7 +2561,8 @@ class HECRASDialog(QDialog):
             # Plot into the embedded graph on the Postprocess tab
             self._pp_plot_hydrograph(
                 stamps, flow_arr, col_names,
-                title=f"{plan_name} — {name if isinstance(name, str) else 'Cross-section'}")
+                title=f"{plan_name} — {xs_label}", panels=self._pp_panels,
+                combined=self.pp_chk_combined.isChecked())
 
             if self.iface:
                 self.iface.mapCanvas().refresh()
@@ -2243,6 +2582,7 @@ class HECRASDialog(QDialog):
         else:
             self.rv_time_combo.setToolTip("")
 
+    @_with_busy("Loading results…")
     def _rv_load(self):
         p = self.rv_plan_combo.itemData(self.rv_plan_combo.currentIndex())
         if not p:
@@ -2277,7 +2617,7 @@ class HECRASDialog(QDialog):
                 if pd and pd not in sys.path:
                     sys.path.insert(0, pd)
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
 
         self.rv_load_btn.setEnabled(False)
         self.rv_prog.setVisible(True)
@@ -2290,13 +2630,12 @@ class HECRASDialog(QDialog):
             from qgis.core import (QgsVectorLayer, QgsField, QgsFeature,
                                    QgsGeometry, QgsPoint, QgsProject,
                                    QgsCoordinateReferenceSystem)
-            from qgis.PyQt.QtCore import QVariant
+            from qgis.PyQt.QtCore import QMetaType
 
             h5py = _get_h5py()
             if not h5py:
                 raise ImportError(
-                    "h5py not available. Install qct_ras_results plugin "
-                    "which includes bundled h5py.")
+                    _h5py_diag())
 
             # ── Read geometry and CRS from HDF ────────────────────────────────
             with h5py.File(hdf_path, "r") as hf:
@@ -2408,7 +2747,7 @@ class HECRASDialog(QDialog):
                 lyr = QgsVectorLayer(uri, lname, "memory")
                 lyr.setCrs(qgs_crs)
                 pr = lyr.dataProvider()
-                pr.addAttributes([QgsField(field, QVariant.Double)])
+                pr.addAttributes([QgsField(field, QMetaType.Type.Double)])
                 lyr.updateFields()
 
                 xs_w = xs[mask]
@@ -2515,11 +2854,11 @@ class HECRASDialog(QDialog):
         agl = QFormLayout(ag)
         agl.setSpacing(6)
         self.anim_plan_combo = QComboBox()
-        self.anim_plan_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.anim_plan_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.anim_plan_combo.currentIndexChanged.connect(self._anim_on_plan_changed)
         agl.addRow("Plan:", self.anim_plan_combo)
         self.anim_area_combo = QComboBox()
-        self.anim_area_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.anim_area_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         agl.addRow("2D Flow Area:", self.anim_area_combo)
         self.anim_var_combo = QComboBox()
         # HEC-RAS timeseries: only "Water Surface" and "Face Velocity" stored
@@ -2530,7 +2869,7 @@ class HECRASDialog(QDialog):
             "Velocity"])
         agl.addRow("Variable:", self.anim_var_combo)
         speed_row = QHBoxLayout()
-        self.anim_speed = QSlider(Qt.Horizontal)
+        self.anim_speed = QSlider(Qt.Orientation.Horizontal)
         self.anim_speed.setRange(100, 3000)
         self.anim_speed.setValue(500)
         self.anim_speed_lbl = QLabel("500 ms")
@@ -2542,12 +2881,12 @@ class HECRASDialog(QDialog):
         lay.addWidget(ag)
 
         self.anim_time_lbl = QLabel("—")
-        self.anim_time_lbl.setAlignment(Qt.AlignCenter)
+        self.anim_time_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.anim_time_lbl.setStyleSheet(
             "font-size:13px; font-weight:bold; color:#1a5276; "
             "background:#eaf4fb; border-radius:4px; padding:4px 8px;")
         lay.addWidget(self.anim_time_lbl)
-        self.anim_slider = QSlider(Qt.Horizontal)
+        self.anim_slider = QSlider(Qt.Orientation.Horizontal)
         self.anim_slider.setRange(0, 0)
         self.anim_slider.sliderMoved.connect(self._anim_seek)
         lay.addWidget(self.anim_slider)
@@ -2678,7 +3017,7 @@ class HECRASDialog(QDialog):
                                                         s, fmt)
                                                     break
                                                 except Exception:
-                                                    pass
+                                                    _LOG.debug("Ignored error", exc_info=True)
                                             if start_dt:
                                                 break
                                         if start_dt:
@@ -2786,7 +3125,7 @@ class HECRASDialog(QDialog):
                         if dry_thresh > 1.0 or dry_thresh < 0.0001:
                             dry_thresh = 0.003
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
 
             if var == "Depth (WSE − terrain)" and terrain is not None:
                 data_display = _np.maximum(0.0, data - terrain[_np.newaxis, :])
@@ -2852,11 +3191,11 @@ class HECRASDialog(QDialog):
                 # ── Fallback: memory point layer ──────────────────────────────
                 from qgis.core import (QgsVectorLayer, QgsField, QgsFeature,
                                        QgsGeometry, QgsPointXY)
-                from qgis.PyQt.QtCore import QVariant
+                from qgis.PyQt.QtCore import QMetaType
                 lyr = QgsVectorLayer("Point", lname, "memory")
                 lyr.setCrs(qgs_crs)
                 pr = lyr.dataProvider()
-                pr.addAttributes([QgsField(field, QVariant.Double)])
+                pr.addAttributes([QgsField(field, QMetaType.Type.Double)])
                 lyr.updateFields()
                 frame0 = data_display[0]
                 feats = []
@@ -2968,7 +3307,7 @@ class HECRASDialog(QDialog):
                     ts_disp = dt.strftime("%d %b %Y  |  %H:%M:%S")
                     break
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
             # If still looks like a raw stamp (not reformatted), show as-is
         else:
             ts_disp = "—"
@@ -3031,37 +3370,81 @@ class HECRASDialog(QDialog):
         pgl = QFormLayout(pg)
         pgl.setSpacing(5)
         self.pp_plan_combo = QComboBox()
-        self.pp_plan_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.pp_plan_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.pp_plan_combo.currentIndexChanged.connect(self._pp_on_plan_changed)
         pgl.addRow("Plan:", self.pp_plan_combo)
         self.pp_area_combo = QComboBox()
-        self.pp_area_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.pp_area_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         pgl.addRow("2D Flow Area:", self.pp_area_combo)
         lay.addWidget(pg)
 
         # ── Flow Hydrograph Extractor ─────────────────────────────────────────
-        fg = QGroupBox("📈 Flow Hydrograph")
+        fg = QGroupBox("📈 Cross-section / point analysis")
         fl = QVBoxLayout(fg)
         fl.setSpacing(5)
-        fl.addWidget(QLabel(
-            "Extract flow rate vs time from HEC-RAS reference lines, "
-            "SA/2D connections, aggregate face flow, or a cross-section you draw on the map."))
+        self.pp_sub = QTabWidget()
+
+        # ── Page 1: time series ───────────────────────────────────────────────
+        ts_page = QWidget()
+        tl = QVBoxLayout(ts_page)
+        tl.setSpacing(5)
+        _ts_intro = QLabel(
+            "Plot flow, velocity, depth and water surface elevation against time "
+            "at a cross-section (drawn or from a line layer), at a point you click "
+            "on the map, or from HEC-RAS reference lines / connections (flow only).")
+        _ts_intro.setWordWrap(True)
+        tl.addWidget(_ts_intro)
 
         fl2 = QFormLayout()
         fl2.setSpacing(5)
         self.fh_type_combo = QComboBox()
         self.fh_type_combo.addItems([
-            "Draw cross-section on map (anywhere, no pre-defined reference line needed)",
+            "Section — draw on map or use a line layer (flow, velocity, depth, WSE)",
             "Reference Line (flow hydrograph at named cross-section)",
             "SA/2D Connection (flow through internal connection)",
-            "Face Flow — sum across 2D area faces (all faces)"])
+            "Face Flow — sum across 2D area faces (all faces)",
+            "Point — click a location on the map (WSE, depth, velocity, unit flow)"])
         self.fh_type_combo.currentIndexChanged.connect(self._fh_on_type_changed)
-        fl2.addRow("Source type:", self.fh_type_combo)
+        fl2.addRow("Location:", self.fh_type_combo)
 
         self.fh_name_combo = QComboBox()
-        self.fh_name_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.fh_name_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.fh_name_combo.setPlaceholderText("Click Scan to populate…")
+        self.fh_name_combo.currentIndexChanged.connect(self._pp_on_name_changed)
         fl2.addRow("Name / location:", self.fh_name_combo)
+
+        var_w = QWidget()
+        var_l = QHBoxLayout(var_w)
+        var_l.setContentsMargins(0, 0, 0, 0)
+        self.pp_chk_flow = QCheckBox("Flow")
+        self.pp_chk_flow.setChecked(True)
+        self.pp_chk_vel = QCheckBox("Velocity")
+        self.pp_chk_vel.setChecked(True)
+        self.pp_chk_depth = QCheckBox("Depth")
+        self.pp_chk_wse = QCheckBox("WSE")
+        self.pp_chk_wse.setChecked(True)
+        for _cb in (self.pp_chk_flow, self.pp_chk_vel, self.pp_chk_depth, self.pp_chk_wse):
+            var_l.addWidget(_cb)
+        var_l.addStretch()
+        fl2.addRow("Variables:", var_w)
+
+        stat_w = QWidget()
+        stat_l = QHBoxLayout(stat_w)
+        stat_l.setContentsMargins(0, 0, 0, 0)
+        self.pp_chk_mean = QCheckBox("Mean")
+        self.pp_chk_mean.setChecked(True)
+        self.pp_chk_max = QCheckBox("Max")
+        self.pp_chk_max.setChecked(True)
+        stat_l.addWidget(self.pp_chk_mean)
+        stat_l.addWidget(self.pp_chk_max)
+        stat_l.addWidget(QLabel("(velocity / depth / WSE across a section; Flow = total Q)"))
+        stat_l.addStretch()
+        fl2.addRow("Statistic:", stat_w)
+
+        self.pp_chk_combined = QCheckBox("Combined — all variables in one chart (own y axis each)")
+        self.pp_chk_combined.setToolTip(
+            "Unticked: one panel per variable (stacked, shared time axis).")
+        fl2.addRow("Plot style:", self.pp_chk_combined)
 
         self.pp_max_steps = QSpinBox()
         self.pp_max_steps.setRange(10, 100000)
@@ -3071,27 +3454,91 @@ class HECRASDialog(QDialog):
             "Lower this to speed up extraction on long simulations; data is "
             "evenly subsampled across the full duration, not truncated.")
         fl2.addRow("Max timesteps to plot:", self.pp_max_steps)
-        fl.addLayout(fl2)
+        tl.addLayout(fl2)
 
         fh_btn_row = QHBoxLayout()
         self.btn_fh_scan = QPushButton("🔍 Scan available")
         self.btn_fh_scan.clicked.connect(self._fh_scan)
-        self.btn_fh_draw = QPushButton("✏ Draw cross-section on map")
+        self.btn_fh_draw = QPushButton("✏ Draw section on map")
         self.btn_fh_draw.clicked.connect(self._fh_start_draw)
         self.btn_fh_draw.setVisible(False)
         self.btn_fh_use_layer = QPushButton("📍 Use existing layer")
         self.btn_fh_use_layer.setToolTip(
-            "Pick a line feature from any line/polygon-boundary layer already in the project")
+            "Use all vertices of a line feature from any line layer in the project")
         self.btn_fh_use_layer.clicked.connect(self._fh_use_existing_layer)
         self.btn_fh_use_layer.setVisible(False)
-        btn_fh_export = QPushButton("📊 Plot")
-        btn_fh_export.clicked.connect(self._fh_extract)
+        self.btn_fh_point = QPushButton("🎯 Pick point on map")
+        self.btn_fh_point.clicked.connect(self._fh_start_point)
+        self.btn_fh_point.setVisible(False)
+        btn_fh_export = QPushButton("📊 Plot time series")
+        btn_fh_export.clicked.connect(lambda: self._fh_extract("series"))
         fh_btn_row.addWidget(self.btn_fh_scan)
         fh_btn_row.addWidget(self.btn_fh_draw)
         fh_btn_row.addWidget(self.btn_fh_use_layer)
+        fh_btn_row.addWidget(self.btn_fh_point)
         fh_btn_row.addWidget(btn_fh_export)
-        fl.addLayout(fh_btn_row)
+        tl.addLayout(fh_btn_row)
+        self.pp_sub.addTab(ts_page, "⏱ Time series")
 
+        # ── Page 2: longitudinal profile ──────────────────────────────────────
+        pf_page = QWidget()
+        pl = QVBoxLayout(pf_page)
+        pl.setSpacing(5)
+        _pf_intro = QLabel(
+            "Profile along a section against chainage: tick the variables to plot "
+            "(flow per face, velocity, depth, WSE — maximum envelope or a chosen time "
+            "step). Terrain (bed level) can be added to every plot. Draw a section here "
+            "or pick a line layer.")
+        _pf_intro.setWordWrap(True)
+        pl.addWidget(_pf_intro)
+        pf_form = QFormLayout()
+        self.pf_section_combo = QComboBox()
+        self.pf_section_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.pf_section_combo.currentIndexChanged.connect(self._pp_on_pf_section_changed)
+        pf_form.addRow("Section:", self.pf_section_combo)
+        pf_var_w = QWidget()
+        pf_var_l = QHBoxLayout(pf_var_w)
+        pf_var_l.setContentsMargins(0, 0, 0, 0)
+        self.pf_chk_flow = QCheckBox("Flow")
+        self.pf_chk_vel = QCheckBox("Velocity")
+        self.pf_chk_depth = QCheckBox("Depth")
+        self.pf_chk_wse = QCheckBox("WSE")
+        self.pf_chk_terrain = QCheckBox("Terrain")
+        self.pf_chk_terrain.setToolTip(
+            "Add the terrain (bed level) to every plot; each variable keeps its own panel.")
+        for _cb in (self.pf_chk_flow, self.pf_chk_vel, self.pf_chk_depth,
+                    self.pf_chk_wse, self.pf_chk_terrain):
+            _cb.setChecked(True)
+            pf_var_l.addWidget(_cb)
+        pf_var_l.addStretch()
+        pf_form.addRow("Variables:", pf_var_w)
+        self.pf_chk_combined = QCheckBox("Combined — all variables in one chart (own y axis each)")
+        self.pf_chk_combined.setToolTip(
+            "Unticked: one panel per variable, with terrain added to each.")
+        pf_form.addRow("Plot style:", self.pf_chk_combined)
+        self.fh_profile_step = QSpinBox()
+        self.fh_profile_step.setRange(0, 1000000)
+        self.fh_profile_step.setSpecialValueText("Maximum envelope (peak over all steps)")
+        self.fh_profile_step.setToolTip(
+            "0 = envelope of the whole run (maximum values). 1, 2, ... = that output "
+            "time step (1 = first step in the plan's full output list).")
+        pf_form.addRow("Time step:", self.fh_profile_step)
+        pl.addLayout(pf_form)
+        pf_btns = QHBoxLayout()
+        btn_pf_draw = QPushButton("✏ Draw section on map")
+        btn_pf_draw.clicked.connect(self._fh_start_draw)
+        btn_pf_layer = QPushButton("📍 Use existing layer")
+        btn_pf_layer.clicked.connect(self._fh_use_existing_layer)
+        btn_pf_plot = QPushButton("📊 Plot profile")
+        btn_pf_plot.clicked.connect(lambda: self._fh_extract("profile"))
+        pf_btns.addWidget(btn_pf_draw)
+        pf_btns.addWidget(btn_pf_layer)
+        pf_btns.addWidget(btn_pf_plot)
+        pl.addLayout(pf_btns)
+        pl.addStretch()
+        self.pp_sub.addTab(pf_page, "📏 Profile")
+
+        fl.addWidget(self.pp_sub)
         self.fh_status = QLabel("")
         self.fh_status.setWordWrap(True)
         fl.addWidget(self.fh_status)
@@ -3099,7 +3546,7 @@ class HECRASDialog(QDialog):
         self._fh_on_type_changed(0)   # set initial button visibility
 
         # ── Graph window ────────────────────────────────────────────────────
-        gg = QGroupBox("📉 Hydrograph Plot")
+        gg = QGroupBox("📉 Cross-section Plot")
         gl = QVBoxLayout(gg)
         gl.setSpacing(5)
 
@@ -3111,16 +3558,23 @@ class HECRASDialog(QDialog):
         self._pp_chart_placeholder = QLabel(
             "No hydrograph plotted yet. Extract a flow hydrograph above — "
             "the graph will appear here automatically.")
-        self._pp_chart_placeholder.setAlignment(Qt.AlignCenter)
+        self._pp_chart_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._pp_chart_placeholder.setMinimumHeight(320)
         self._pp_chart_placeholder.setStyleSheet("color:#7f8c8d;")
         self._pp_chart_layout.addWidget(self._pp_chart_placeholder)
         gl.addWidget(self._pp_chart_container)
+        self._pp_readout = QLabel("Hover over the plot to read values.")
+        self._pp_readout.setWordWrap(True)
+        self._pp_readout.setMinimumHeight(52)
+        self._pp_readout.setStyleSheet(
+            "font-family:monospace; font-size:11px; background:#f4f6f7; "
+            "border:1px solid #d5dbdb; padding:4px;")
+        gl.addWidget(self._pp_readout)
 
         graph_btn_row = QHBoxLayout()
         btn_save_png = QPushButton("💾 Save plot as PNG")
         btn_save_png.clicked.connect(self._pp_save_plot)
-        btn_save_csv = QPushButton("📄 Save flow data as CSV")
+        btn_save_csv = QPushButton("📄 Save data as CSV")
         btn_save_csv.clicked.connect(self._pp_save_csv)
         btn_clear_plot = QPushButton("🗑 Clear plot")
         btn_clear_plot.clicked.connect(self._pp_clear_plot)
@@ -3136,61 +3590,740 @@ class HECRASDialog(QDialog):
         w.setWidget(inner)
         self.tabs.addTab(w, "Postprocess")
 
-    def _pp_plot_hydrograph(self, stamps, flow_arr, col_names, title=""):
-        """Render the extracted flow hydrograph into the embedded matplotlib canvas."""
+    # ── Cross-section quantities (velocity / depth / WSE / profile) ────────────
+    _PP_DRY = 0.003   # m, HEC-RAS cell volume tolerance used as the wet threshold (SI)
+    _pp_dry = 0.003   # active wet threshold in plan units (set per extraction)
+    _pp_us = False    # True when the plan HDF is in US customary units
+
+    def _pp_set_units(self, hf):
+        """Read 'Units System' from the plan HDF; labels and wet threshold follow it."""
+        us = False
+        try:
+            u = hf.attrs.get("Units System", None)
+            if u is None:
+                us = (getattr(self, "_project_units", "SI") == "US")
+            else:
+                if isinstance(u, bytes):
+                    u = u.decode("utf-8", "replace")
+                us = "SI" not in str(u).upper()
+        except Exception:
+            us = False
+        self._pp_us = us
+        self._pp_dry = 0.01 if us else self._PP_DRY   # 0.01 ft ~ 0.003 m
+        return us
+
+    def _pp_u(self, text):
+        """Rewrite SI unit labels to US customary when the plan is in US units."""
+        if not self._pp_us:
+            return text
+        for a, b in (("m³/s", "ft³/s"), ("m3/s", "ft3/s"), ("m²/s", "ft²/s"),
+                     ("m/s", "ft/s"), ("(m)", "(ft)"), ("(m,", "(ft,"),
+                     ("Chainage_m", "Chainage_ft"), ("Terrain_m", "Terrain_ft"),
+                     ("WSE_m", "WSE_ft"), ("Depth_m", "Depth_ft"),
+                     ("Flow_per_face_m3s", "Flow_per_face_ft3s"),
+                     ("Velocity_ms", "Velocity_fts"), ("FaceWidth_m", "FaceWidth_ft")):
+            text = text.replace(a, b)
+        return text
+
+    def _pp_face_data(self, hf, g, area, sel, TS, subsample=None):
+        """Return (vel, wse, zmin, msg) for the selected faces.
+
+        vel  (nTime, nSel)  Face Velocity (signed, normal to the face)
+        wse  (nTime, nSel)  Face Water Surface, or mean of adjacent cell WSE
+        zmin (nSel,)        bed level: mean Cells Minimum Elevation of the adjacent cells
+                            (Faces Minimum Elevation only as a fallback)
+        Any of them is None when unavailable; msg explains what was missing.
+        """
+        import numpy as _np
+        base = f"{TS}/2D Flow Areas/{area}"
+
+        def _tx(ds):
+            a = _np.array(ds, dtype=_np.float64)
+            if a.ndim == 2 and a.shape[0] > a.shape[1]:
+                a = a.T
+            return subsample(a) if subsample else a
+
+        vel = wse = zmin = None
+        ds = hf.get(f"{base}/Face Velocity")
+        if ds is not None:
+            vel = _tx(ds)[:, sel]
+        ds = hf.get(f"{base}/Face Water Surface")
+        if ds is not None:
+            wse = _tx(ds)[:, sel]
+
+        cell_map = None
+
+        def _face_cells():
+            ci = _np.array(g["Cells Face and Orientation Info"], dtype=_np.int64)
+            cv = _np.array(g["Cells Face and Orientation Values"], dtype=_np.int64)
+            owners = _np.repeat(_np.arange(ci.shape[0]), ci[:, 1])
+            refs = cv[:, 0]
+            out = {int(f): [] for f in sel}
+            for pos in _np.where(_np.isin(refs, sel))[0]:
+                out[int(refs[pos])].append(int(owners[pos]))
+            return out
+
+        if wse is None:
+            ds = hf.get(f"{base}/Water Surface")
+            if ds is not None and "Cells Face and Orientation Info" in g:
+                cell_map = _face_cells()
+                cw = _tx(ds)
+                wse = _np.full((cw.shape[0], len(sel)), _np.nan)
+                for j, f in enumerate(sel):
+                    cells = cell_map.get(int(f), [])
+                    if cells:
+                        wse[:, j] = cw[:, cells].mean(axis=1)
+        # Terrain = bed level, same source as the Result Viewer's "Bed Level"
+        # (Cells Minimum Elevation), averaged over the cells adjacent to each face.
+        # Faces Minimum Elevation is only a fallback.
+        ds = g.get("Cells Minimum Elevation")
+        if ds is not None and "Cells Face and Orientation Info" in g:
+            cell_map = cell_map or _face_cells()
+            cz = _np.array(ds, dtype=_np.float64)
+            zmin = _np.full(len(sel), _np.nan)
+            for j, f in enumerate(sel):
+                cells = cell_map.get(int(f), [])
+                if cells:
+                    zmin[j] = _np.nanmean(cz[cells])
+        if zmin is None or _np.all(_np.isnan(zmin)):
+            ds = g.get("Faces Minimum Elevation")
+            if ds is not None:
+                zmin = _np.array(ds, dtype=_np.float64)[sel]
+        missing = [n for n, v in (("Face Velocity", vel), ("Face/Cell Water Surface", wse),
+                                  ("Cells/Faces Minimum Elevation (bed level)", zmin)) if v is None]
+        return vel, wse, zmin, ", ".join(missing)
+
+    def _pp_to_model_crs(self, pts, hdf_path):
+        """Transform project-CRS points to the HDF's CRS (no-op if equal/unknown)."""
+        from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform,
+                               QgsProject, QgsPointXY)
+        hdf_crs = QgsCoordinateReferenceSystem()
+        wkt = get_projection(hdf_path)
+        if wkt:
+            hdf_crs.createFromWkt(wkt)
+        proj_crs = QgsProject.instance().crs()
+        if hdf_crs.isValid() and proj_crs.isValid() and hdf_crs != proj_crs:
+            xf = QgsCoordinateTransform(proj_crs, hdf_crs, QgsProject.instance())
+            out = []
+            for (px, py) in pts:
+                q = xf.transform(QgsPointXY(px, py))
+                out.append((q.x(), q.y()))
+            self.append_log(f"Point transformed {proj_crs.authid()} → {hdf_crs.authid()}", "INFO")
+            return out
+        if not hdf_crs.isValid():
+            self.append_log("HDF CRS unknown — using project coordinates as-is", "WARNING")
+        return list(pts)
+
+    def _pp_point_series(self, hf, area, xy, hdf_path, TS, subsample, want):
+        """Time series at the cell nearest to a clicked point.
+
+        want = (flow, velocity, depth, wse). 'Flow' at a point is the unit discharge
+        q = V x depth (m²/s); velocity is the mean |Face Velocity| of the cell's faces.
+        Returns (array (nTime, nCols), column names, panels) or None.
+        """
+        import numpy as _np
+        g = hf.get(f"Geometry/2D Flow Areas/{area}")
+        base = f"{TS}/2D Flow Areas/{area}"
+        if g is None or "Cells Center Coordinate" not in g:
+            self.fh_status.setText(f"⚠ 2D area '{area}' has no cell geometry.")
+            return None
+        x, y = self._pp_to_model_crs([xy], hdf_path)[0]
+        cc = _np.array(g["Cells Center Coordinate"], dtype=_np.float64)
+        d = _np.hypot(cc[:, 0] - x, cc[:, 1] - y)
+        c = int(_np.argmin(d))
+        ds_area = g.get("Cells Surface Area")
+        if ds_area is not None:
+            half = (float(ds_area[c]) ** 0.5)
+            if d[c] > 1.5 * half:
+                self.append_log(
+                    f"Point is {d[c]:.1f} m from the nearest cell centre (cell ≈ {half:.1f} m) "
+                    f"— it may be outside the 2D area.", "WARNING")
+        self.append_log(f"Point → cell {c} (centre {cc[c, 0]:.1f}, {cc[c, 1]:.1f}; "
+                        f"{d[c]:.1f} m away)", "INFO")
+
+        def _tx(ds):
+            a = _np.array(ds, dtype=_np.float64)
+            if a.ndim == 2 and a.shape[0] > a.shape[1]:
+                a = a.T
+            return subsample(a) if subsample else a
+
+        ds_ws = hf.get(f"{base}/Water Surface")
+        ds_z = g.get("Cells Minimum Elevation")
+        if ds_ws is None or ds_z is None:
+            self.fh_status.setText("❌ Cell Water Surface / Cells Minimum Elevation missing in HDF.")
+            return None
+        wse = _tx(ds_ws)[:, c]
+        z = float(_np.array(ds_z, dtype=_np.float64)[c])
+        depth = wse - z
+        wet = depth >= self._pp_dry
+        vmean = None
+        if (want[0] or want[1]) and "Cells Face and Orientation Info" in g:
+            ds_fv = hf.get(f"{base}/Face Velocity")
+            if ds_fv is not None:
+                info = _np.array(g["Cells Face and Orientation Info"], dtype=_np.int64)[c]
+                vals = _np.array(g["Cells Face and Orientation Values"], dtype=_np.int64)
+                faces = vals[info[0]:info[0] + info[1], 0]
+                vmean = _np.abs(_tx(ds_fv)[:, faces]).mean(axis=1)
+        if (want[0] or want[1]) and vmean is None:
+            self.append_log("Face Velocity / cell-face mapping missing — no velocity at point.",
+                            "WARNING")
+        cols, names, panels = [], [], []
+
+        def _add(col, name, ylab):
+            cols.append(col)
+            names.append(name)
+            panels.append((ylab, [len(cols) - 1]))
+
+        if want[0] and vmean is not None:
+            _add(_np.where(wet, vmean * depth, _np.nan),
+                 "Unit discharge q = V×depth (m²/s)", "Unit flow (m²/s)")
+        if want[1] and vmean is not None:
+            _add(_np.where(wet, vmean, _np.nan), "Velocity (m/s, mean |V| of cell faces)",
+                 "Velocity (m/s)")
+        if want[2]:
+            _add(_np.where(wet, depth, 0.0), "Depth (m)", "Depth (m)")
+        if want[3]:
+            cols.append(wse)
+            cols.append(_np.full(wse.shape[0], z))
+            names += ["WSE (m)", "Cell minimum elevation (m)"]
+            panels.append(("WSE & terrain (m)", [len(cols) - 2, len(cols) - 1]))
+        if not cols:
+            self.fh_status.setText("⚠ Nothing to plot for this point — see Log.")
+            return None
+        return _np.column_stack(cols), names, panels
+
+    def _pp_section_vars(self, hf, g, area, sel, width, want, stats, TS, subsample):
+        """Velocity / depth / WSE across the section for each time step.
+
+        want = (velocity, depth, wse); stats = (mean, max). Wet faces only
+        (depth >= 3 mm); velocity mean is weighted by flow area (depth x width).
+        Returns (columns, names, panels) or None.
+        """
+        import numpy as _np
+        import warnings
+        vel, wse, zmin, miss = self._pp_face_data(hf, g, area, sel, TS, subsample)
+        need_vel = want[0]
+        if wse is None or zmin is None or (need_vel and vel is None):
+            self.fh_status.setText(f"❌ Missing in HDF: {miss}. See Log.")
+            self.append_log(
+                f"Cannot compute section variables — missing: {miss}. Enable Face Water "
+                f"Surface in Plan Editor → HDF5 Output Variables and re-run the plan.", "ERROR")
+            return None
+        if not (stats[0] or stats[1]):
+            self.fh_status.setText("⚠ Tick Mean and/or Max for velocity / depth / WSE.")
+            return None
+        depth = wse - zmin[_np.newaxis, :]
+        wet = depth >= self._pp_dry
+        w = width[_np.newaxis, :]
+        cols, names, panels = [], [], []
+
+        def _add(arr, name):
+            cols.append(arr)
+            names.append(name)
+            return len(cols) - 1
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            area_f = _np.where(wet, depth * w, 0.0)
+            den_a = area_f.sum(axis=1)
+            wd = _np.where(wet, w, 0.0)
+            den_w = wd.sum(axis=1)
+            if want[0]:
+                idx = []
+                av = _np.abs(vel)
+                if stats[0]:
+                    idx.append(_add(_np.where(den_a > 0, (av * area_f).sum(axis=1)
+                                              / _np.where(den_a > 0, den_a, 1), _np.nan),
+                                    "Mean velocity |V| (m/s, area-weighted)"))
+                if stats[1]:
+                    idx.append(_add(_np.nanmax(_np.where(wet, av, _np.nan), axis=1),
+                                    "Max velocity |V| (m/s)"))
+                panels.append(("Velocity (m/s)", idx))
+            if want[1]:
+                idx = []
+                if stats[0]:
+                    idx.append(_add(_np.where(den_w > 0, (_np.where(wet, depth, 0.0) * wd).sum(axis=1)
+                                              / _np.where(den_w > 0, den_w, 1), _np.nan),
+                                    "Mean depth (m, wet faces)"))
+                if stats[1]:
+                    idx.append(_add(_np.nanmax(_np.where(wet, depth, _np.nan), axis=1),
+                                    "Max depth (m)"))
+                panels.append(("Depth (m)", idx))
+            if want[2]:
+                idx = []
+                if stats[0]:
+                    idx.append(_add(_np.where(den_w > 0, (_np.where(wet, wse, 0.0) * wd).sum(axis=1)
+                                              / _np.where(den_w > 0, den_w, 1), _np.nan),
+                                    "Mean WSE (m)"))
+                if stats[1]:
+                    idx.append(_add(_np.nanmax(_np.where(wet, wse, _np.nan), axis=1),
+                                    "Max WSE (m)"))
+                idx.append(_add(_np.full(wse.shape[0], float(_np.nanmean(zmin))),
+                                "Mean bed level / terrain (m)"))
+                panels.append(("WSE & terrain (m)", idx))
+        return cols, names, panels
+
+    def _pp_section_profile(self, hf, g, area, sel, signs, width, dist, TS, step):
+        """Chainage table: terrain, WSE, depth, flow per face and velocity.
+
+        step 0 = envelope (maximum over the whole run); step k >= 1 = k-th output step.
+        Flow per face is Face Flow when stored, else |V| x depth x width (approximate).
+        """
+        import numpy as _np
+        import warnings
+        vel, wse, zmin, miss = self._pp_face_data(hf, g, area, sel, TS, None)
+        if wse is None or zmin is None:
+            self.fh_status.setText(f"❌ Missing in HDF: {miss}. See Log.")
+            self.append_log(
+                f"Cannot build section profile — missing: {miss}. Enable Face Water "
+                f"Surface in Plan Editor → HDF5 Output Variables and re-run.", "ERROR")
+            return None
+        n_t = wse.shape[0]
+        ds_ff = hf.get(f"{TS}/2D Flow Areas/{area}/Face Flow")
+        ff = None
+        if ds_ff is not None:
+            ff = _np.array(ds_ff, dtype=_np.float64)
+            if ff.ndim == 2 and ff.shape[0] > ff.shape[1]:
+                ff = ff.T
+            ff = ff[:, sel]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            depth_t = wse - zmin[_np.newaxis, :]
+            wet_t = depth_t >= self._pp_dry
+            if ff is not None:
+                flow_t = _np.abs(ff)
+                flow_note = "Face Flow"
+            elif vel is not None:
+                flow_t = _np.where(wet_t, _np.abs(vel) * depth_t * width[_np.newaxis, :], _np.nan)
+                flow_note = "|V|×depth×width (approx.)"
+            else:
+                flow_t = None
+                flow_note = "n/a"
+            if step <= 0:
+                wse_v = _np.nanmax(_np.where(wet_t, wse, _np.nan), axis=0)
+                dep_v = _np.nanmax(_np.where(wet_t, depth_t, _np.nan), axis=0)
+                vel_v = (_np.nanmax(_np.where(wet_t, _np.abs(vel), _np.nan), axis=0)
+                         if vel is not None else _np.full(len(sel), _np.nan))
+                flo_v = (_np.nanmax(flow_t, axis=0) if flow_t is not None
+                         else _np.full(len(sel), _np.nan))
+                label = "maximum envelope"
+                vnote = "max |V|"
+            else:
+                k = min(step, n_t) - 1
+                wet = wet_t[k]
+                wse_v = _np.where(wet, wse[k], _np.nan)
+                dep_v = _np.where(wet, depth_t[k], _np.nan)
+                vel_v = (_np.where(wet, vel[k] * signs, _np.nan)
+                         if vel is not None else _np.full(len(sel), _np.nan))
+                if ff is not None:
+                    flo_v = ff[k] * signs
+                elif flow_t is not None:
+                    flo_v = _np.where(wet, vel[k] * signs * depth_t[k] * width, _np.nan)
+                else:
+                    flo_v = _np.full(len(sel), _np.nan)
+                label = f"output step {k + 1} of {n_t}"
+                vnote = "signed normal V, + = left→right"
+        order = _np.argsort(dist)
+        return {
+            "chainage": dist[order], "face": sel[order], "terrain": zmin[order],
+            "wse": wse_v[order], "depth": dep_v[order], "velocity": vel_v[order],
+            "flow": flo_v[order], "width": width[order], "label": label,
+            "velocity_note": vnote, "flow_note": flow_note,
+        }
+
+    # ── Plot helpers: hover read-out, map marker, combined (multi-axis) charts ──
+    _PP_COLORS = ["#9467bd", "#d62728", "#2ca02c", "#1f77b4", "#7a5c3a", "#ff7f0e"]
+
+    def _pp_unit(self, kind):
+        us = self._pp_us
+        return {"L": "ft" if us else "m", "V": "ft/s" if us else "m/s",
+                "Q": "ft³/s" if us else "m³/s"}[kind]
+
+    def _pp_clear_marker(self):
+        m = getattr(self, "_pp_marker", None)
+        if m is not None:
+            try:
+                self.iface.mapCanvas().scene().removeItem(m)
+            except Exception:
+                _LOG.debug("Ignored error", exc_info=True)
+            self._pp_marker = None
+            try:
+                self.iface.mapCanvas().refresh()
+            except Exception:
+                _LOG.debug("Ignored error", exc_info=True)
+
+    def _pp_show_marker(self, xy):
+        """Red marker on the QGIS canvas at xy (project CRS)."""
+        if not self.iface:
+            return
+        try:
+            from qgis.core import QgsPointXY
+            from qgis.gui import QgsVertexMarker
+            from qgis.PyQt.QtGui import QColor
+            m = getattr(self, "_pp_marker", None)
+            if m is None:
+                m = QgsVertexMarker(self.iface.mapCanvas())
+                try:
+                    m.setIconType(QgsVertexMarker.IconType.ICON_CIRCLE)
+                except Exception:
+                    _LOG.debug("Ignored error", exc_info=True)
+                m.setColor(QColor("#ff2d2d"))
+                m.setIconSize(14)
+                m.setPenWidth(3)
+                self._pp_marker = m
+            m.setCenter(QgsPointXY(xy[0], xy[1]))
+            m.show()
+        except Exception:
+            _LOG.debug("Ignored error", exc_info=True)
+
+    @staticmethod
+    def _pp_point_at_fraction(pts, frac):
+        """Point at fraction 0..1 of the polyline length (project CRS)."""
+        import math
+        pairs = list(zip(pts[:-1], pts[1:]))
+        lens = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in pairs]
+        total = sum(lens)
+        if total <= 0:
+            return pts[0]
+        d = max(0.0, min(1.0, frac)) * total
+        for (a, b), ln in zip(pairs, lens):
+            if d <= ln and ln > 0:
+                t = d / ln
+                return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+            d -= ln
+        return pts[-1]
+
+    def _pp_attach_hover(self, fig, canvas, axes, xs, describe, on_idx=None):
+        """Cursor read-out: vertical guide on every panel + text under the plot."""
+        import numpy as _np
+        xs_arr = _np.asarray(xs, dtype=float)
+        vlines = [ax.axvline(float(xs_arr[0]), color="#555555", linewidth=0.8,
+                             linestyle=":", visible=False) for ax in axes]
+
+        def _move(ev):
+            if ev.inaxes is None or ev.xdata is None or xs_arr.size == 0:
+                return
+            i = int(_np.argmin(_np.abs(xs_arr - ev.xdata)))
+            for v in vlines:
+                v.set_xdata([xs_arr[i], xs_arr[i]])
+                v.set_visible(True)
+            self._pp_readout.setText(describe(i))
+            if on_idx:
+                on_idx(i)
+            canvas.draw_idle()
+
+        def _leave(_ev):
+            for v in vlines:
+                v.set_visible(False)
+            self._pp_clear_marker()
+            canvas.draw_idle()
+
+        canvas.mpl_connect("motion_notify_event", _move)
+        canvas.mpl_connect("figure_leave_event", _leave)
+
+    def _pp_combined_axes(self, fig, groups, x, legend_y=-0.16, bottom=0.30):
+        """One chart, one y axis per group. groups = [(ylabel, [item, ...])] with
+        item = dict(label, y, color, ls, marker, fill_to, fill_between)."""
+        host = fig.add_subplot(111)
+        handles = []
+        for gi, (ylab, items) in enumerate(groups):
+            ax = host if gi == 0 else host.twinx()
+            if gi >= 2:
+                ax.spines["right"].set_position(("outward", 58 * (gi - 1)))
+            col0 = items[0]["color"]
+            for it in items:
+                if it.get("fill_to") is not None:
+                    ax.fill_between(x, it["y"], it["fill_to"], color=it["color"], alpha=0.35)
+                if it.get("fill_between") is not None:
+                    ax.fill_between(x, it["fill_between"], it["y"], where=~self._np_isnan(it["y"]),
+                                    color=it["color"], alpha=0.2)
+                ln, = ax.plot(x, it["y"], color=it["color"], linestyle=it.get("ls", "-"),
+                              marker=it.get("marker", ""), markersize=3, linewidth=1.5,
+                              label=it["label"])
+                handles.append(ln)
+            ax.set_ylabel(ylab, color=col0)
+            ax.tick_params(axis="y", colors=col0)
+        host.grid(True, linestyle="--", alpha=0.4)
+        host.legend(handles, [h.get_label() for h in handles], fontsize=7,
+                    loc="upper center", bbox_to_anchor=(0.5, legend_y), ncol=min(4, len(handles)))
+        fig.subplots_adjust(left=0.09, right=max(0.40, 0.90 - 0.085 * max(0, len(groups) - 1)),
+                            top=0.92, bottom=bottom)
+        return host
+
+    @staticmethod
+    def _np_isnan(a):
+        import numpy as _np
+        return _np.isnan(a)
+
+    def _pp_canvas_into_layout(self, fig, min_h):
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+        canvas = FigureCanvas(fig)
+        canvas.setMinimumHeight(min_h)
+        self._pp_chart_layout.addWidget(canvas)
+        self._pp_canvas = canvas
+        self._pp_figure = fig
+        return canvas
+
+    def _pp_reset_chart_area(self):
+        self._pp_clear_marker()
+        for i in reversed(range(self._pp_chart_layout.count())):
+            wdg = self._pp_chart_layout.itemAt(i).widget()
+            if wdg is not None:
+                wdg.setParent(None)
+        self._pp_readout.setText("Hover over the plot to read values.")
+
+    def _pp_plot_profile(self, prof, title=""):
+        """Profile vs chainage: separate panel per variable (terrain in each) or one
+        combined chart with a y axis per variable. Hover shows values + map position."""
         try:
             import matplotlib
-            matplotlib.use("Qt5Agg")
+            matplotlib.use("QtAgg")
             from matplotlib.figure import Figure
-            from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+            import numpy as _np
 
-            # Remove placeholder / previous canvas
-            for i in reversed(range(self._pp_chart_layout.count())):
-                item = self._pp_chart_layout.itemAt(i)
-                wdg = item.widget()
-                if wdg is not None:
-                    wdg.setParent(None)
+            self._pp_reset_chart_area()
+            sel = prof.get("sel", {"flow": True, "velocity": True, "depth": True,
+                                   "wse": True, "terrain": True})
+            combined = bool(prof.get("combined"))
+            is_env = prof["label"].startswith("maximum")
+            pre = "Max " if is_env else ""
+            L, V, Q = self._pp_unit("L"), self._pp_unit("V"), self._pp_unit("Q")
+            x = prof["chainage"]
+            z = prof["terrain"]
+            zfloor = float(_np.nanmin(z)) if _np.any(~_np.isnan(z)) else 0.0
+            TER = "#7a5c3a"
+            elev_label = ("WSE & terrain" if (sel["wse"] and sel["terrain"])
+                          else "WSE" if sel["wse"] else "Terrain") + f" ({L})"
+            specs = []   # (key, ylabel, items)
+            if sel["flow"]:
+                specs.append(("flow", f"Flow per face ({Q})", [dict(
+                    label=self._pp_u(f"{pre}flow per face ({prof['flow_note']})"),
+                    y=prof["flow"], color="#9467bd", marker=".")]))
+            if sel["velocity"]:
+                specs.append(("velocity", f"Velocity ({V})", [dict(
+                    label=self._pp_u(f"{pre}velocity ({prof['velocity_note']})"),
+                    y=prof["velocity"], color="#d62728", marker=".")]))
+            if sel["depth"]:
+                specs.append(("depth", f"Depth ({L})", [dict(
+                    label=pre + "depth", y=prof["depth"], color="#2ca02c", marker=".")]))
+            elev_items = []
+            if sel["terrain"]:
+                elev_items.append(dict(label="Terrain (bed level)", y=z, color=TER,
+                                       fill_to=zfloor - 0.5))
+            if sel["wse"]:
+                elev_items.append(dict(label=pre + "WSE", y=prof["wse"], color="#1f77b4",
+                                       marker=".", fill_between=z if sel["terrain"] else None))
+            if elev_items:
+                specs.append(("elev", elev_label, elev_items))
 
-            fig = Figure(figsize=(7, 3.2), tight_layout=True)
-            ax = fig.add_subplot(111)
+            def _describe(i):
+                parts = [f"Chainage {x[i]:.2f} {L}   ·   face {int(prof['face'][i])}"]
+                row = []
+                if sel["terrain"]:
+                    row.append(f"Terrain {z[i]:.3f} {L}")
+                if sel["wse"]:
+                    row.append(f"WSE {prof['wse'][i]:.3f} {L}")
+                if sel["depth"]:
+                    row.append(f"Depth {prof['depth'][i]:.3f} {L}")
+                if sel["flow"]:
+                    row.append(f"Flow {prof['flow'][i]:.3f} {Q}")
+                if sel["velocity"]:
+                    row.append(f"Velocity {prof['velocity'][i]:.3f} {V}")
+                parts.append("   |   ".join(row))
+                return "\n".join(parts)
 
+            map_pts = prof.get("map_pts")
+            total = prof.get("total_len") or 0.0
+
+            def _on_idx(i):
+                if map_pts and total > 0:
+                    self._pp_show_marker(self._pp_point_at_fraction(map_pts, x[i] / total))
+
+            if combined:
+                fig = Figure(figsize=(8, 4.6))
+                groups = []
+                for _k, yl, items in specs:
+                    groups.append((self._pp_u(yl), items))
+                host = self._pp_combined_axes(fig, groups, x)
+                host.set_title((title or "Section profile") + f" — {prof['label']}")
+                host.set_xlabel(f"Chainage along section ({L})")
+                axes = [host]
+                min_h = 430
+            else:
+                n_p = len(specs)
+                fig = Figure(figsize=(7, 1.6 + 1.9 * n_p), tight_layout=True)
+                axes = []
+                first = None
+                for k, (key, yl, items) in enumerate(specs):
+                    ax = fig.add_subplot(n_p, 1, k + 1, sharex=first)
+                    first = first or ax
+                    axes.append(ax)
+                    if key == "elev":
+                        for it in items:
+                            if it.get("fill_to") is not None:
+                                ax.fill_between(x, it["y"], it["fill_to"], color=it["color"], alpha=0.35)
+                            if it.get("fill_between") is not None:
+                                ax.fill_between(x, it["fill_between"], it["y"],
+                                                where=~_np.isnan(it["y"]), color=it["color"], alpha=0.25)
+                            ax.plot(x, it["y"], color=it["color"], linewidth=1.6,
+                                    marker=it.get("marker", ""), markersize=3, label=it["label"])
+                        ax.set_ylabel(yl)
+                        ax.legend(fontsize=7, loc="best")
+                    else:
+                        it = items[0]
+                        ln, = ax.plot(x, it["y"], color=it["color"], linewidth=1.5, marker=".",
+                                      markersize=3, label=it["label"])
+                        ax.set_ylabel(yl, color=it["color"])
+                        handles = [ln]
+                        if sel["terrain"]:
+                            axt = ax.twinx()
+                            axt.fill_between(x, z, zfloor - 0.5, color="#c8b79a", alpha=0.45)
+                            lt, = axt.plot(x, z, color=TER, linewidth=1.2, label="Terrain (bed level)")
+                            axt.set_ylabel(f"Terrain ({L})", color=TER)
+                            handles.append(lt)
+                            ax.set_zorder(axt.get_zorder() + 1)
+                            ax.patch.set_visible(False)
+                        ax.legend(handles, [h.get_label() for h in handles], fontsize=7, loc="best")
+                    ax.grid(True, linestyle="--", alpha=0.4)
+                    if k == 0:
+                        ax.set_title((title or "Section profile") + f" — {prof['label']}")
+                    if k < n_p - 1:
+                        ax.tick_params(labelbottom=False)
+                    else:
+                        ax.set_xlabel(f"Chainage along section ({L})")
+                min_h = 180 + 150 * n_p
+
+            canvas = self._pp_canvas_into_layout(fig, min_h)
+            self._pp_attach_hover(fig, canvas, axes, x, _describe, _on_idx)
+            canvas.draw()
+        except Exception as e:
+            import traceback
+            self.append_log(f"Profile plot error: {e}\n{traceback.format_exc()[-300:]}", "ERROR")
+
+    def _pp_save_profile_csv(self):
+        prof = self._pp_last_profile
+        default_name = f"Profile_{(self._pp_last_plan_name or 'Plan')[:12]}.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Section Profile as CSV", default_name, "CSV Files (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            import csv
+            import math as _m
+            with open(path, "w", newline="", encoding="utf-8") as f_csv:
+                wr = csv.writer(f_csv)
+                wr.writerow(["# " + prof["label"] + "; velocity: " + prof["velocity_note"]
+                             + "; flow: " + prof["flow_note"]])
+                sel = prof.get("sel", {})
+                cols = [("Chainage_m", "chainage"), ("Face_ID", "face")]
+                for key, hdr in (("terrain", "Terrain_m"), ("wse", "WSE_m"), ("depth", "Depth_m"),
+                                 ("flow", "Flow_per_face_m3s"), ("velocity", "Velocity_ms")):
+                    if sel.get(key, True):
+                        cols.append((hdr, key))
+                cols.append(("FaceWidth_m", "width"))
+                wr.writerow([self._pp_u(h) for h, _k in cols])
+                for i in range(len(prof["chainage"])):
+                    row = []
+                    for h, key in cols:
+                        v = prof[key][i]
+                        if key == "face":
+                            row.append(int(v))
+                        elif key == "chainage":
+                            row.append(f"{float(v):.3f}")
+                        else:
+                            v = float(v)
+                            row.append("" if _m.isnan(v) else f"{v:.4f}")
+                    wr.writerow(row)
+            self.fh_status.setText(f"✅ Saved: {path}")
+            self.append_log(f"Section profile CSV saved: {path}", "SUCCESS")
+        except Exception as e:
+            self.append_log(f"Save CSV error: {e}", "ERROR")
+            self.fh_status.setText(f"❌ Save failed: {e}")
+
+    def _pp_plot_hydrograph(self, stamps, flow_arr, col_names, title="", panels=None, combined=False):
+        """Render time series into the embedded matplotlib canvas.
+
+        panels = [(y label, [column indices]), ...]. Separate mode: one stacked subplot
+        per panel (shared time axis). combined=True: one chart, one y axis per panel.
+        Cursor read-out shows the time stamp and every series value.
+        """
+        try:
+            import matplotlib
+            matplotlib.use("QtAgg")
+            from matplotlib.figure import Figure
+            import numpy as _np
+
+            self._pp_reset_chart_area()
+            if not panels:
+                panels = [("Flow (m³/s)", list(range(len(col_names))))]
+            n_p = len(panels)
             n_ts = flow_arr.shape[0]
             x = list(range(n_ts))
-            # Try to use real timestamps for x tick labels (thin them out)
             use_time_labels = (len(stamps) == n_ts and n_ts > 0)
+            styles = ["-", "--", ":", "-."]
 
-            for j, cn in enumerate(col_names):
-                y = flow_arr[:, j]
-                ax.plot(x, y, marker="", linewidth=1.6, label=cn)
+            def _tick(ax_last):
+                ax_last.set_xlabel("Time step" if not use_time_labels else "Time")
+                if use_time_labels and n_ts > 1:
+                    step = max(1, n_ts // 8)
+                    tick_idx = list(range(0, n_ts, step))
+                    ax_last.set_xticks(tick_idx)
+                    ax_last.set_xticklabels([stamps[i] for i in tick_idx],
+                                            rotation=30, ha="right", fontsize=7)
 
-            ax.set_xlabel("Time step" if not use_time_labels else "Time")
-            ax.set_ylabel("Flow (m³/s)")
-            ax.set_title(title or "Flow Hydrograph")
-            ax.grid(True, linestyle="--", alpha=0.4)
-            ax.axhline(0, color="#888888", linewidth=0.8)
-            if len(col_names) > 1:
-                ax.legend(fontsize=8)
+            if combined and n_p > 1:
+                fig = Figure(figsize=(8, 5.2))
+                groups = []
+                for gi, (ylab, idxs) in enumerate(panels):
+                    colr = self._PP_COLORS[gi % len(self._PP_COLORS)]
+                    items = [dict(label=col_names[j], y=flow_arr[:, j], color=colr,
+                                  ls=styles[m % len(styles)]) for m, j in enumerate(idxs)]
+                    groups.append((ylab, items))
+                host = self._pp_combined_axes(fig, groups, x, legend_y=-0.36, bottom=0.36)
+                host.set_title(title or "Cross-section time series")
+                _tick(host)
+                axes = [host]
+                min_h = 480
+            else:
+                fig = Figure(figsize=(7, 2.2 + 1.7 * n_p), tight_layout=True)
+                axes = []
+                for k, (ylab, idxs) in enumerate(panels):
+                    ax = fig.add_subplot(n_p, 1, k + 1, sharex=axes[0] if axes else None)
+                    axes.append(ax)
+                    for j in idxs:
+                        ax.plot(x, flow_arr[:, j], marker="", linewidth=1.6, label=col_names[j])
+                    ax.set_ylabel(ylab)
+                    ax.grid(True, linestyle="--", alpha=0.4)
+                    if ylab.startswith("Flow"):
+                        ax.axhline(0, color="#888888", linewidth=0.8)
+                    if len(idxs) > 1 or n_p > 1:
+                        ax.legend(fontsize=7, loc="best")
+                    if k == 0:
+                        ax.set_title(title or "Cross-section time series")
+                _tick(axes[-1])
+                for ax in axes[:-1]:
+                    ax.tick_params(labelbottom=False)
+                min_h = 240 + 130 * n_p
 
-            if use_time_labels and n_ts > 1:
-                step = max(1, n_ts // 8)
-                tick_idx = list(range(0, n_ts, step))
-                tick_labels = [stamps[i] for i in tick_idx]
-                ax.set_xticks(tick_idx)
-                ax.set_xticklabels(tick_labels, rotation=30, ha="right", fontsize=7)
+            def _describe(i):
+                head = (stamps[i] if use_time_labels else f"Step {i}") + f"   (step {i})"
+                rows = [f"{col_names[j]}: "
+                        + ("n/a" if _np.isnan(flow_arr[i, j]) else f"{flow_arr[i, j]:.3f}")
+                        for j in range(flow_arr.shape[1])]
+                return head + "\n" + "   |   ".join(rows)
 
-            canvas = FigureCanvas(fig)
-            canvas.setMinimumHeight(340)
-            self._pp_chart_layout.addWidget(canvas)
-            self._pp_canvas = canvas
-            self._pp_figure = fig
+            canvas = self._pp_canvas_into_layout(fig, min_h)
+            self._pp_attach_hover(fig, canvas, axes, x, _describe)
             canvas.draw()
         except ImportError as e_imp:
             self.append_log(
-                f"matplotlib not available — install via OSGeo4W Shell: "
-                f"pip install matplotlib  ({e_imp})", "WARNING")
+                f"matplotlib not available — install via OSGeo4W Setup (python3-matplotlib) "
+                f"({e_imp})", "WARNING")
             self._pp_chart_placeholder.setText(
-                "⚠ matplotlib not installed. Run 'pip install matplotlib' "
-                "in OSGeo4W Shell to enable graphing.")
+                "⚠ matplotlib not installed — install the OSGeo4W python3-matplotlib "
+                "package to enable graphing.")
         except Exception as e:
             import traceback
             self.append_log(
@@ -3212,10 +4345,14 @@ class HECRASDialog(QDialog):
         except Exception as e:
             self.append_log(f"Save plot error: {e}", "ERROR")
 
+    @_with_busy("Writing CSV…")
     def _pp_save_csv(self):
         """Export the last extracted flow hydrograph to a user-chosen CSV path."""
+        if self._pp_last_mode == "profile" and self._pp_last_profile is not None:
+            self._pp_save_profile_csv()
+            return
         if self._pp_last_flow_arr is None:
-            self.fh_status.setText("⚠ No flow data to save yet — extract a hydrograph first.")
+            self.fh_status.setText("⚠ No data to save yet — plot something first.")
             return
         default_name = f"Flow_{(self._pp_last_plan_name or 'Plan')[:12]}.csv"
         path, _ = QFileDialog.getSaveFileName(
@@ -3255,12 +4392,14 @@ class HECRASDialog(QDialog):
         self._pp_chart_placeholder = QLabel(
             "No hydrograph plotted yet. Extract a flow hydrograph above — "
             "the graph will appear here automatically.")
-        self._pp_chart_placeholder.setAlignment(Qt.AlignCenter)
+        self._pp_chart_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._pp_chart_placeholder.setMinimumHeight(320)
         self._pp_chart_placeholder.setStyleSheet("color:#7f8c8d;")
         self._pp_chart_layout.addWidget(self._pp_chart_placeholder)
         self._pp_canvas = None
         self._pp_figure = None
+        self._pp_clear_marker()
+        self._pp_readout.setText("Hover over the plot to read values.")
 
     def _build_log_tab(self):
         w = QWidget()
@@ -3315,7 +4454,7 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB0 = """
-        <h2>🌊 QCT HEC-RAS Manager <span style="font-size:9px;color:#7f8c8d;">v1.0.0</span></h2>
+        <h2>🌊 QCT HEC-RAS Manager <span style="font-size:9px;color:#7f8c8d;">v1.1.0</span></h2>
         <p style="margin:2px 0 6px;">Complete HEC-RAS 2D workflow manager for QGIS — browse
         projects, edit plans, run simulations, load flood results, extract flow
         hydrographs, and animate results without opening HEC-RAS.</p>
@@ -3323,14 +4462,19 @@ class HECRASDialog(QDialog):
         <h3>⚙ Requirements</h3>
         <table>
           <tr><th>Component</th><th>Version</th><th>Notes</th></tr>
-          <tr><td>QGIS</td><td>3.16+</td><td>Tested on 3.36–3.44 (Windows)</td></tr>
+          <tr><td>QGIS</td><td>3.38+ and 4.x</td><td>One build for QGIS 3.x (Qt5) and 4.x (Qt6); Windows</td></tr>
           <tr><td>Python</td><td>3.12</td><td>Bundled with QGIS</td></tr>
-          <tr><td>h5py</td><td>3.x</td><td>Must install — see below</td></tr>
+          <tr><td>h5py</td><td>any</td><td>Must install via OSGeo4W Setup — see below</td></tr>
            <tr><td>HEC-RAS</td><td>6.x / 7.x</td><td>Run simulations only; result viewing works without it</td></tr>
         </table>
         <div class="warn">
-          ⚠ <b>h5py</b> must be installed before first use. Open <b>OSGeo4W Shell</b> and run:<br>
-          <code>pip install h5py</code><br>
+          ⚠ <b>h5py</b> must be installed before first use, <b>separately for each QGIS
+          version</b> (QGIS 3.x and 4.x have their own Python). Use <b>OSGeo4W Setup</b>
+          (not pip): run the installer of that QGIS version → <b>Advanced Install</b> →
+          search <code>h5py</code> → install the Python h5py package → restart QGIS.<br>
+          If you previously ran <code>pip install h5py</code> and see "DLL load failed",
+          run <code>pip uninstall h5py</code> (or delete the h5py folders in
+          <code>%APPDATA%\\Python\\Python312\\site-packages</code>) first.<br>
           NumPy and SciPy ship with QGIS and need no separate install.
         </div>
         <div class="warn">
@@ -3344,7 +4488,7 @@ class HECRASDialog(QDialog):
         <div class="step">
           <b>From ZIP</b> (recommended)<br>
           1. <b>Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP</b><br>
-          2. Browse to <code>qct_hecras_manager_v1.0.0.zip</code> → <b>Install Plugin</b><br>
+          2. Browse to <code>qct_hecras_manager_v1.1.0.zip</code> → <b>Install Plugin</b><br>
           3. Plugin appears under <b>QCivilTools ▸ HEC-RAS Manager</b> and as toolbar 🌊
         </div>
         <div class="step">
@@ -3369,7 +4513,9 @@ class HECRASDialog(QDialog):
         <table>
           <tr><th>Symptom</th><th>Fix</th></tr>
           <tr><td><i>"h5py not available"</i></td>
-              <td>Run <code>pip install h5py</code> in OSGeo4W Shell, then restart QGIS.</td></tr>
+              <td>Install h5py with OSGeo4W Setup (Advanced Install → h5py) for the QGIS version
+              you are running, then restart QGIS.
+              "DLL load failed" = a pip-installed copy conflicts: <code>pip uninstall h5py</code> first.</td></tr>
           <tr><td>Run fails exit code 1</td>
               <td>RAS Executable path wrong — use Auto-find or paste full path to 64-bit <code>Ras.exe</code>.</td></tr>
           <tr><td>Blank / empty layer</td>
@@ -3590,13 +4736,14 @@ class HECRASDialog(QDialog):
         <div class="step">
           Extracts flow rate (m³/s) vs time from the plan result HDF and
           plots it directly in this tab — <b>no QGIS table layer is created</b>;
-          results go straight to the graph below. Use <b>📄 Save flow data as
-          CSV</b> if you want the raw numbers exported. Four source types:<br><br>
+          results go straight to the graph below. Use <b>📄 Save data as
+          CSV</b> if you want the raw numbers exported. Five location types:<br><br>
           <table>
             <tr><th>Source</th><th>How it works</th></tr>
-            <tr><td><b>Draw cross-section on map</b></td>
-                <td>Click <b>✏ Draw</b>, then click two points anywhere on the QGIS canvas
-                    inside the 2D flow area. The tool finds every mesh face the line
+            <tr><td><b>Section (draw on map / line layer)</b></td>
+                <td>Click <b>✏ Draw</b>, then click two or more vertices (a straight line or a
+                    polyline) anywhere on the QGIS canvas inside the 2D flow area and
+                    right-click to finish. The tool finds every mesh face the line
                     crosses and computes flow using the same method HEC-RAS/RAS Mapper
                     uses internally for "Profile Line → Plot Flow":<br>
                     1. <code>Q = Σ Face Flow</code> — direct sum, if the dataset is
@@ -3621,21 +4768,76 @@ class HECRASDialog(QDialog):
                 <td>Sum of absolute flow through every face in the 2D area —
                     a total flux check, not tied to any specific line.</td></tr>
           </table><br>
-          For <b>Draw on map</b>: click ✏ Draw → click point 1 → click point 2 →
-          the line appears in red on the canvas and stays there as a layer named
+          For <b>Draw on map</b>: click ✏ Draw → left-click each vertex (2 or more) →
+          right-click to finish → the line appears in red on the canvas and stays there as a layer named
           "Cross-section (drawn)". Alternatively click <b>📍 Use existing layer</b>
-          to pick the first/last vertex of a line feature from any line layer
+          to use all vertices of a line feature from any line layer
           already in your project (e.g. a digitised channel centreline or a
           surveyed cross-section). Click <b>📊 Plot</b> to extract and graph
           the hydrograph below. For the other three types, click <b>🔍 Scan</b>
           first to populate the name list.
         </div>
 
-        <h3>📉 Hydrograph Plot</h3>
+        <h3>⏱ Time series — variables, statistics and locations</h3>
+        <div class="step">
+          Tick the <b>Variables</b> to plot; each gets its own panel on a shared time axis.<br>
+          • <b>Section</b> (drawn polyline or line layer): <b>Flow</b> = total Q (method above);
+          <b>Velocity</b>, <b>Depth</b> and <b>WSE</b> are summarised across the wet faces the
+          line crosses as <b>Mean</b> and/or <b>Max</b> (tick under Statistic). Mean velocity is
+          weighted by flow area (depth × face width) using |Face Velocity|; mean depth and mean WSE
+          are weighted by face width. The WSE panel also shows the mean terrain (bed level).<br>
+          • <b>Point</b> (<b>🎯 Pick point on map</b>): uses the nearest cell. WSE and depth are the
+          cell values; velocity is the mean |Face Velocity| of the cell's faces; "Flow" is the unit
+          discharge q = V × depth (m²/s). Mean/Max do not apply to a single point.<br>
+          • <b>Reference Line / SA-2D Connection / Face Flow</b>: Flow only.<br>
+          Labels follow the plan's unit system (SI: m, m/s, m³/s; US Customary: ft, ft/s, ft³/s) —
+          values are plotted exactly as HEC-RAS stored them, no conversion.
+          Wet = depth ≥ 3 mm (0.01 ft in US units). Needs <code>Face Velocity</code>,
+          <code>Cells Minimum Elevation</code> (bed level) and a water surface
+          (<code>Face Water Surface</code>, or cell Water Surface as a fallback);
+          enable <b>Face Water Surface</b> in the Plan Editor for the best accuracy.
+        </div>
+
+        <h3>📏 Profile</h3>
+        <div class="step">
+          The <b>Profile</b> sub-tab plots against chainage along a section (draw it there or pick a
+          line layer). Tick the <b>Variables</b> — <b>Flow</b> (per face), <b>Velocity</b>,
+          <b>Depth</b>, <b>WSE</b> — and each gets its own panel. <b>Terrain</b> adds the bed level to
+          every panel (own right-hand axis on the flow / velocity / depth panels). <b>Time step</b>
+          0 = maximum envelope of the whole run; 1, 2, … shows that output step (velocity and flow
+          signed, + = left → right). Flow per face is <code>Face Flow</code> when stored, otherwise
+          |V| × depth × width (approximate).<br>
+          <b>Terrain / bed level</b> is <code>Cells Minimum Elevation</code> — the same source as the
+          Result Viewer's <i>Bed Level</i> — averaged over the cells next to each face, and depth is
+          WSE minus that bed level. It is the mesh bed level, not a surveyed ground line.
+        </div>
+
+        <h3>🖱 Plot style, cursor read-out and locations</h3>
+        <div class="step">
+          <b>Combined</b> (Time series and Profile tabs): ticked = every ticked variable in
+          <i>one</i> chart, each with its own coloured y axis (and the legend underneath);
+          unticked = one panel per variable, with terrain added to each on the Profile tab.<br>
+          <b>Cursor read-out:</b> move the mouse over a plot — a guide line follows the cursor and the
+          values at that point are listed under the plot (time stamp for a time series; chainage, face
+          ID, terrain, WSE, depth, flow and velocity for a profile). On a profile a red marker also
+          follows the cursor along your section on the QGIS map.<br>
+          <b>Locations:</b> every section you draw (or take from a layer) and every point you pick is
+          added to <b>Name / location</b> (Time series) and <b>Section</b> (Profile) and selected
+          automatically, so the next plot uses it; the Location type switches to Section / Point for
+          you. Earlier ones stay in the lists (this session) to re-select.
+        </div>
+
+        <h3>💾 Export</h3>
+        <div class="step">
+          <b>📄 Save data as CSV</b> exports whatever is plotted — the time series table, or the
+          profile table (chainage, face ID, terrain, WSE, depth, flow, velocity, face width).
+        </div>
+
+        <h3>📉 Cross-section Plot</h3>
         <div class="step">
           The plot renders automatically after each extraction using
           matplotlib (bundled with QGIS). Use <b>💾 Save plot as PNG</b> to
-          export the chart, <b>📄 Save flow data as CSV</b> to export the
+          export the chart, <b>📄 Save data as CSV</b> to export the
           numbers, or <b>🗑 Clear plot</b> to reset it. If matplotlib
           isn't available, install it via OSGeo4W Shell:
           <code>pip install matplotlib</code>
@@ -3664,9 +4866,9 @@ class HECRASDialog(QDialog):
         <div class="warn">
           ⚠ Sign convention matches official HEC-RAS: positive flow passes
           through the line from <b>left to right when looking in the
-          direction you drew it</b> (point 1 → point 2 = "looking downstream").
+          direction you drew it</b> (first vertex → last vertex = "looking downstream").
           If your hydrograph comes out negative, either reverse the order
-          you clicked the two points, or simply read it as flow in the
+          you clicked the vertices, or simply read it as flow in the
           opposite direction — the magnitude is unaffected.
         </div>
     """
@@ -3721,6 +4923,7 @@ class HECRASDialog(QDialog):
         if path:
             self._load_project(path)
 
+    @_with_busy("Loading project…")
     def _load_project(self, path):
         if os.path.isdir(path):
             prj = find_project_file(path)
@@ -3860,7 +5063,7 @@ class HECRASDialog(QDialog):
             title = (p.get("title") or p["short_id"]) + marker
             item = QTreeWidgetItem(plans_root, [title, p["short_id"],
                                                 _exists_icon(p["exists"])])
-            item.setData(0, Qt.UserRole, ("plan", p))
+            item.setData(0, Qt.ItemDataRole.UserRole, ("plan", p))
             item.setExpanded(False)
 
             # Plan sub-items: geometry, flow, terrain, HDF results
@@ -3869,12 +5072,12 @@ class HECRASDialog(QDialog):
                 geom_f = os.path.join(folder, f"{base}.{geom_id}")
                 gi = QTreeWidgetItem(item, [f"Geom: {geom_id}", geom_id,
                                             _exists_icon(os.path.isfile(geom_f))])
-                gi.setData(0, Qt.UserRole, ("geom_file", geom_f))
+                gi.setData(0, Qt.ItemDataRole.UserRole, ("geom_file", geom_f))
                 # Terrain from geom file
                 terrain = self._get_terrain_from_geom(geom_f)
                 if terrain:
                     ti = QTreeWidgetItem(gi, [f"Terrain: {os.path.basename(terrain)}", "", "✅"])
-                    ti.setData(0, Qt.UserRole, ("terrain", terrain))
+                    ti.setData(0, Qt.ItemDataRole.UserRole, ("terrain", terrain))
 
             flow_id = p.get("flow_file", "")
             if flow_id:
@@ -3888,7 +5091,7 @@ class HECRASDialog(QDialog):
                 sz = os.path.getsize(hdf_path) // 1024
                 ri = QTreeWidgetItem(item, [f"Result HDF ({sz:,} KB)",
                                             p["short_id"] + ".hdf", "✅"])
-                ri.setData(0, Qt.UserRole, ("result_hdf", hdf_path))
+                ri.setData(0, Qt.ItemDataRole.UserRole, ("result_hdf", hdf_path))
 
         # Geometry files
         geom_root = QTreeWidgetItem(self.tree_plans, ["Geometry Files", "", ""])
@@ -3921,14 +5124,14 @@ class HECRASDialog(QDialog):
                         val = line.strip().split("=", 1)[1].strip()
                         return val if val else None
         except Exception:
-            pass
+            _LOG.debug("Ignored error", exc_info=True)
         return None
 
     def _on_tree_selection(self):
         items = self.tree_plans.selectedItems()
         if not items:
             return
-        data = items[0].data(0, Qt.UserRole)
+        data = items[0].data(0, Qt.ItemDataRole.UserRole)
         if not data:
             return
         kind, info = data
@@ -4264,8 +5467,8 @@ class HECRASDialog(QDialog):
         reply = QMessageBox.question(
             self, "Save Plan File",
             f"Overwrite:\n{self._pe_current_path}",
-            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Yes)
-        if reply != QMessageBox.Yes:
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes)
+        if reply != QMessageBox.StandardButton.Yes:
             return
         try:
             with open(self._pe_current_path, "w", encoding="utf-8") as f:
@@ -4355,8 +5558,8 @@ class HECRASDialog(QDialog):
         reply = QMessageBox.question(
             self, "Delete Plan",
             f"Delete plan file AND remove from .prj?\n\n{p.get('file', '')}",
-            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
-        if reply != QMessageBox.Yes:
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if reply != QMessageBox.StandardButton.Yes:
             return
         path = p.get("file", "")
         if os.path.isfile(path):
@@ -4405,8 +5608,8 @@ class HECRASDialog(QDialog):
         self.tbl_run_plans.setRowCount(len(plans))
         for row, p in enumerate(plans):
             chk = QTableWidgetItem()
-            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            chk.setCheckState(Qt.Checked)
+            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            chk.setCheckState(Qt.CheckState.Checked)
             self.tbl_run_plans.setItem(row, 0, chk)
             self.tbl_run_plans.setItem(row, 1, QTableWidgetItem(p.get("title", "") or p["short_id"]))
             self.tbl_run_plans.setItem(row, 2, QTableWidgetItem(p["short_id"]))
@@ -4415,11 +5618,11 @@ class HECRASDialog(QDialog):
 
     def _select_all_plans(self):
         for r in range(self.tbl_run_plans.rowCount()):
-            self.tbl_run_plans.item(r, 0).setCheckState(Qt.Checked)
+            self.tbl_run_plans.item(r, 0).setCheckState(Qt.CheckState.Checked)
 
     def _select_no_plans(self):
         for r in range(self.tbl_run_plans.rowCount()):
-            self.tbl_run_plans.item(r, 0).setCheckState(Qt.Unchecked)
+            self.tbl_run_plans.item(r, 0).setCheckState(Qt.CheckState.Unchecked)
 
     def _start_run(self):
         if not self._project_data:
@@ -4427,7 +5630,7 @@ class HECRASDialog(QDialog):
         plans = self._project_data["plans"]
         selected = []
         for row in range(self.tbl_run_plans.rowCount()):
-            if self.tbl_run_plans.item(row, 0).checkState() == Qt.Checked:
+            if self.tbl_run_plans.item(row, 0).checkState() == Qt.CheckState.Checked:
                 selected.append(plans[row])
                 self._set_plan_status(row, "Queued")
         if not selected:
@@ -4479,7 +5682,7 @@ class HECRASDialog(QDialog):
     def _on_run_log(self, plan_title, message):
         self.run_log.append(f"• [{plan_title}] [{datetime.now():%H:%M:%S}] {message}")
         c = self.run_log.textCursor()
-        c.movePosition(QTextCursor.End)
+        c.movePosition(QTextCursor.MoveOperation.End)
         self.run_log.setTextCursor(c)
         self.append_log(f"[{plan_title}] {message}", _log_level(message))
 
@@ -4513,6 +5716,7 @@ class HECRASDialog(QDialog):
     # ══════════════════════════════════════════════════════════════════════════
     # Result Viewer logic
     # ══════════════════════════════════════════════════════════════════════════
+    @_with_busy("Scanning result files…")
     def _scan_results(self):
         """Populate Result Viewer plan combo with available plan HDFs.
         Also detects postprocessing.hdf in the project folder."""
@@ -4574,7 +5778,7 @@ class HECRASDialog(QDialog):
                                             f"Connected: {pid}")
                     return
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
             QMessageBox.warning(self, "Controller Failed",
                                 "No RAS Controller COM object found.\n"
                                 "Check HEC-RAS is installed and registered.")
@@ -4605,7 +5809,7 @@ class HECRASDialog(QDialog):
         ts = datetime.now().strftime("%H:%M:%S")
         self.log_text.append(f"[{ts}] {icons.get(level, '•')} {message}")
         c = self.log_text.textCursor()
-        c.movePosition(QTextCursor.End)
+        c.movePosition(QTextCursor.MoveOperation.End)
         self.log_text.setTextCursor(c)
 
     def _save_log(self):
@@ -4635,22 +5839,11 @@ class HECRASDialog(QDialog):
                 QgsRuleBasedRenderer,
                 QgsMarkerSymbol, QgsSimpleMarkerSymbolLayer,
                 QgsFillSymbol, QgsSimpleFillSymbolLayer,
-                QgsWkbTypes, QgsStyle)
+                Qgis, QgsStyle)
             from qgis.PyQt.QtGui import QColor
-            try:
-                from qgis.core import QgsUnitTypes
-                RMU = QgsUnitTypes.RenderMapUnits
-            except (ImportError, AttributeError):
-                try:
-                    from qgis.core import Qgis
-                    RMU = Qgis.RenderUnit.MapUnits
-                except (ImportError, AttributeError):
-                    RMU = 2   # RenderMapUnits integer fallback
+            RMU = Qgis.RenderUnit.MapUnits
 
-            try:
-                is_polygon = layer.geometryType() == QgsWkbTypes.PolygonGeometry
-            except AttributeError:
-                is_polygon = int(layer.geometryType()) == 2
+            is_polygon = layer.geometryType() == Qgis.GeometryType.Polygon
 
             # Find the value field name
             SKIP = {"fid", "id", "cell_id", "objectid", "ogc_fid", "gid"}
@@ -4692,16 +5885,16 @@ class HECRASDialog(QDialog):
                     sym.deleteSymbolLayer(0)
                     fl = QgsSimpleFillSymbolLayer()
                     fl.setColor(col)
-                    fl.setStrokeStyle(0)
+                    fl.setStrokeStyle(Qt.PenStyle.NoPen)
                     sym.appendSymbolLayer(fl)
                 else:
                     sym = QgsMarkerSymbol()
                     sym.deleteSymbolLayer(0)
                     sq = QgsSimpleMarkerSymbolLayer()
-                    sq.setShape(QgsSimpleMarkerSymbolLayer.Shape.Square)
+                    sq.setShape(Qgis.MarkerShape.Square)
                     sq.setSize(cs)
                     sq.setSizeUnit(RMU)
-                    sq.setStrokeStyle(0)
+                    sq.setStrokeStyle(Qt.PenStyle.NoPen)
                     sq.setColor(col)
                     sym.appendSymbolLayer(sq)
                 return sym
@@ -4824,7 +6017,7 @@ class HECRASDialog(QDialog):
                 try:
                     self.iface.layerTreeView().refreshLayerSymbology(layer.id())
                 except Exception:
-                    pass
+                    _LOG.debug("Ignored error", exc_info=True)
 
         except Exception as e:
             import traceback
@@ -4841,7 +6034,7 @@ class HECRASDialog(QDialog):
             try:
                 self._qct_temp_layer_ids.append(layer.id())
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
 
     def _qct_track_temp_path(self, path):
         """Register a temp file/folder this plugin created, for cleanup on close."""
@@ -4852,6 +6045,7 @@ class HECRASDialog(QDialog):
         """Remove all QGIS layers and temp files created by this plugin session."""
         from qgis.core import QgsProject
         proj = QgsProject.instance()
+        self._pp_clear_marker()
 
         # Remove tracked map layers
         for lyr_id in list(self._qct_temp_layer_ids):
@@ -4859,7 +6053,7 @@ class HECRASDialog(QDialog):
                 if proj.mapLayer(lyr_id) is not None:
                     proj.removeMapLayer(lyr_id)
             except Exception:
-                pass
+                _LOG.debug("Ignored error", exc_info=True)
         self._qct_temp_layer_ids.clear()
 
         # Remove animation GeoPackage if still set and not already tracked
@@ -4887,7 +6081,7 @@ class HECRASDialog(QDialog):
                 "Cleanup on close: removed"
                 f" {removed} temp file(s)/layer(s)" + (f", {failed} failed" if failed else ""), "INFO")
         except Exception:
-            pass   # log widget may already be gone during shutdown
+            _LOG.debug("Ignored error", exc_info=True)
 
         # Reset all internal project/CRS state so a fresh load never reuses
         # stale values from this session (this previously caused the project
@@ -4899,6 +6093,9 @@ class HECRASDialog(QDialog):
         self._project_crs_auth = ""
         self._rv_terrain_info = None
         self._fh_drawn_line = None
+        self._pp_sections = []   # [(label, pts)] drawn / layer sections this session
+        self._pp_points = []     # [(label, (x, y))] picked points
+        self._pp_marker = None
         self._anim_layer = None
         self._anim_data = None
         self._anim_gpkg = None

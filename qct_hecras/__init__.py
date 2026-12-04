@@ -1,5 +1,6 @@
 def classFactory(iface):
     # Nuke __pycache__ so stale .pyc files never mask updated code
+    import logging
     import os
     import shutil
     _dir = os.path.dirname(__file__)
@@ -8,7 +9,7 @@ def classFactory(iface):
             if _d == "__pycache__":
                 try:
                     shutil.rmtree(os.path.join(_root, _d))
-                except Exception:
-                    pass
+                except OSError:
+                    logging.getLogger(__name__).debug("Ignored error", exc_info=True)
     from .plugin import QCTHECRASPlugin
     return QCTHECRASPlugin(iface)
