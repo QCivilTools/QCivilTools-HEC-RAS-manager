@@ -4,11 +4,11 @@
   # QCT HEC-RAS Manager
   **A complete HEC-RAS 2D workflow plugin for QGIS**
 
-  [![QGIS](https://img.shields.io/badge/QGIS-3.16%2B-green)](https://qgis.org)
+  [![QGIS](https://img.shields.io/badge/QGIS-3.38%E2%80%934.x-green)](https://qgis.org)
   [![HEC-RAS](https://img.shields.io/badge/HEC--RAS-6.x%20%2F%207.x-blue)](https://www.hec.usace.army.mil/software/hec-ras/)
   [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
   [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
-  [![Version](https://img.shields.io/badge/Version-1.0.0-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+  [![Version](https://img.shields.io/badge/Version-1.1.0-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 </div>
 
 ---
@@ -17,6 +17,8 @@ Browse projects, edit plans, run simulations, load flood results, extract flow h
 
 ## Features
 
+> **v1.1.0** – a progress bar now appears whenever a slow process runs (project load, scans, result/terrain loading, plot extraction, CSV export), with a wait cursor and tabs locked until it finishes. See [CHANGELOG.md](CHANGELOG.md).
+
 | Tab | Name | What it does |
 |-----|------|-------------|
 | 1 | **Project Browser** | Load `.prj` projects, auto-detect result HDFs, auto-sync QGIS CRS to model CRS |
@@ -24,7 +26,7 @@ Browse projects, edit plans, run simulations, load flood results, extract flow h
 | 3 | **Run Manager** | Sequential or parallel runs via RAS Commander or direct `Ras.exe`; per-plan core-count control |
 | 4 | **Result Viewer** | Load Depth, WSE, Velocity, or Bed Level as point or cell-mesh QGIS layers; load terrain from `.rasmap`; launch RAS Mapper |
 | 5 | **Animate** | Step through all timesteps live on the QGIS canvas with colour-ramped cell-mesh layer |
-| 6 | **Postprocess** | Extract and plot flow hydrographs at drawn cross-sections, reference lines, or SA/2D connections; save PNG/CSV |
+| 6 | **Postprocess** | Time series (section or point: flow, velocity, depth, WSE with mean/max) and longitudinal profile (terrain, max WSE, max depth, max flow); save PNG/CSV |
 | 7 | **Log** | Full colour-coded activity log |
 
 ### Result Viewer
@@ -41,7 +43,30 @@ Matches RAS Mapper's own *Profile Line → Plot Flow* calculation:
 2. **Priority 2 — Official method**: `Q = Σ(V_face × A_face)` using HEC-RAS's own precomputed Face Area hydraulic property table evaluated at `Face Water Surface` — the same method RAS Mapper uses internally
 3. **Priority 3 — Fallback approximation**: `Q = Σ(V_f × h_f × W_f)` using adjacent-cell WSE; only used if the Face Area table or Face Water Surface is absent from the HDF; clearly flagged in the log
 
-**Sign convention**: positive flow passes left-to-right looking in the direction you drew the line (matching HEC-RAS official convention).
+**Cross-section shape**: a straight line or a multi-vertex polyline (left-click vertices, right-click to finish; "Use existing layer" uses every vertex). Each mesh face is counted once, even at a bend.
+
+### Time series and Profile
+The Postprocess tab has two sub-tabs.
+
+**⏱ Time series** — pick a location, tick variables, plot (one panel per variable on a shared time axis):
+
+| Location | Flow | Velocity / Depth / WSE |
+|----------|------|------------------------|
+| Section (drawn polyline or line layer) | Total Q | Mean and/or Max across wet faces (tick *Mean* / *Max*); WSE panel also shows mean terrain |
+| Point (click on map) | Unit discharge q = V×depth (m²/s) | Nearest cell: WSE, depth, mean \|V\| of the cell's faces |
+| Reference line / SA-2D connection / Face Flow | Q | — |
+
+Mean velocity is weighted by flow area (depth × face width) using \|Face Velocity\|; mean depth and WSE by face width.
+
+**📏 Profile** — along a drawn / layer section, against chainage. Tick the variables (**Flow** per face, **Velocity**, **Depth**, **WSE**): each gets its own panel. **Terrain** adds the bed level to every panel. *Time step* 0 = maximum envelope of the whole run; 1, 2, … = that output step.
+
+**Terrain / bed level** = `Cells Minimum Elevation` (same source as the Result Viewer's *Bed Level*), averaged over the cells next to each face; depth = WSE − bed level.
+
+**Combined** puts every ticked variable in one chart with its own y axis; unticked gives one panel per variable (terrain added to each on the Profile tab). **Hover** over a plot to read values under the cursor — on a profile a red marker follows the cursor along your section on the QGIS map. Drawn sections and picked points are added to the *Name / location* and *Section* lists automatically.
+
+**CSV export** works for both (**Save data as CSV**). Units follow the plan (SI: m, m/s, m³/s; US Customary: ft, ft/s, ft³/s) — values are plotted as HEC-RAS stored them. Wet = depth ≥ 3 mm (0.01 ft in US units). Needs `Face Velocity`, `Cells Minimum Elevation` and a water surface (`Face Water Surface`, or cell Water Surface as a fallback); enable *Face Water Surface* in the Plan Editor for best accuracy.
+
+**Sign convention**: positive flow passes left-to-right looking in the direction you drew the line (first vertex → last vertex) (matching HEC-RAS official convention).
 
 > **Note**: All velocity calculations use `Face Velocity` (normal-to-face component, always present in standard 2D output). The optional `Face Point (Node) Velocities*` dataset is deliberately not used — per the HEC-RAS 2D Reference Manual it is unreliable at wet-dry boundaries (e.g. dry levee-crest nodes report the higher of adjacent cells' velocities rather than a true average) and is not used by RAS Mapper for any mapping.
 
@@ -68,21 +93,29 @@ Each checked variable is its own line; unchecked variables are simply absent (no
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| QGIS | 3.16+ | Tested on 3.36–3.44, Windows |
+| QGIS | 3.38+ and 4.x (Qt5 and Qt6) | Windows; QGIS 4.2 supported since v1.0.1 |
 | Python | 3.12 | Bundled with QGIS |
-| h5py | 3.x | **Must install** — see below |
+| h5py | any | **Must install** via OSGeo4W Setup — see below |
 | HEC-RAS | 6.x / 7.x 64-bit | Only needed to *run* simulations; result viewing works without it |
 | RAS Commander | latest | Optional — needed for parallel runs only |
 
 ### Install dependencies
 
-Open **OSGeo4W Shell** (Start menu → search "OSGeo4W Shell") and run:
+This plugin is one build for **QGIS 3.38+ and QGIS 4.x**. QGIS 3.x and 4.x each have their own Python environment, so install `h5py` **once for every QGIS version you use**.
+
+**Required — h5py (HDF5 reading), via OSGeo4W Setup**
+
+1. Run the OSGeo4W installer (`osgeo4w-setup.exe`) that belongs to your QGIS version.
+2. Choose **Advanced Install** → keep the defaults until **Select Packages**.
+3. Search `h5py`, set the Python h5py package (Lib / Python section) to the latest version.
+4. Finish the install and **restart QGIS**.
+5. Repeat with the other QGIS version's installer if you use both.
+
+> ⚠ Do **not** use `pip install h5py` in QGIS. The pip wheel bundles its own HDF5 DLLs that clash with QGIS's, giving *"ImportError: DLL load failed while importing _errors"*. If you already did, run `pip uninstall h5py` (or delete the `h5py` folders in `%APPDATA%\Python\Python312\site-packages`) first, then use OSGeo4W Setup.
+
+**Optional — RAS Commander (parallel plan runs)**, in the OSGeo4W Shell of your QGIS version:
 
 ```bash
-# Required — HDF5 file reading
-pip install h5py
-
-# Optional — enables parallel plan runs in Run Manager
 pip install ras-commander
 ```
 
@@ -94,7 +127,7 @@ NumPy and SciPy are bundled with QGIS and need no separate install.
 
 ### From ZIP (recommended)
 
-1. Download `qct_hecras_manager_v1.0.0.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+1. Download `qct_hecras_manager_v1.1.0.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 2. In QGIS: **Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP**
 3. Browse to the downloaded ZIP → **Install Plugin**
 4. The plugin appears under **QCivilTools ▸ HEC-RAS Manager** and as a 🌊 toolbar button
@@ -107,6 +140,7 @@ Copy the `qct_hecras` folder to:
 %APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\qct_hecras\
 ```
 
+> ⚠ Do **not** install into `Program Files\QGIS\` — admin rights block updates. Use the per-user path above.
 
 ### Reinstalling / updating
 
@@ -128,7 +162,7 @@ The plugin nukes `__pycache__` on every `classFactory()` call to prevent this au
 3. Tab 3  → Tick plans → Run Selected Plans
 4. Tab 4  → Select plan → Variable → Time step → Load to QGIS
 5. Tab 5  → Load variable → Play to animate over time
-6. Tab 6  → Select plan/area → Draw cross-section on map → 📊 Plot
+6. Tab 6  → Select plan/area → Time series (section or point) or Profile → 📊 Plot
 ```
 
 ---
@@ -145,6 +179,15 @@ The plugin nukes `__pycache__` on every `classFactory()` call to prevent this au
 | Plan runner via Ras.exe | ✅ | ✅ |
 | Plan runner via RAS Commander | ✅ | ✅ |
 
+---
+
+## New Zealand context
+
+The QCT suite targets civil engineering and surveying workflows in New Zealand:
+
+- **CRS**: NZTM2000 (EPSG:2193) and local NZ Circuit systems (e.g. Mount Eden 2000, EPSG:2105) both supported; model CRS is auto-detected from the HDF's `Projection` attribute and synced to the QGIS project on load
+- **Coordinate magnitudes**: the bbox mismatch diagnostic includes coordinate-range hints to help identify NZTM2000 vs local circuit CRS mismatches
+- **Units**: SI or US Customary detected from the plan HDF; plot labels and CSV headers follow it
 
 ---
 
@@ -152,7 +195,8 @@ The plugin nukes `__pycache__` on every `classFactory()` call to prevent this au
 
 | Symptom | Fix |
 |---------|-----|
-| *"h5py not available"* | `pip install h5py` in OSGeo4W Shell, then restart QGIS |
+| *"h5py not available"* | Install h5py with OSGeo4W Setup (Advanced Install → h5py) for the QGIS version you run, then restart QGIS |
+| *"DLL load failed"* on h5py | A pip-installed h5py conflicts with QGIS — `pip uninstall h5py`, then install via OSGeo4W Setup |
 | Run fails exit code 1 | RAS Executable path wrong — use Auto-find or paste full path to 64-bit `Ras.exe` |
 | Blank / empty result layer | Lower dry threshold or untick *Remove dry cells* |
 | COM bitness error | Expected — use **RAS Executable** engine instead of RAS Controller |
@@ -182,6 +226,16 @@ qct_hecras/
 └── metadata.txt           # QGIS plugin metadata
 ```
 
+---
+
+## Related QCivilTools plugins
+
+| Plugin | Description |
+|--------|-------------|
+| **QCT 3D Civil Engineering Tool** | Surfaces (TIN/GeoTIFF), alignments, earthworks volume calculations |
+| **QCT RGB Object Detector** | Classify rasters by RGB colour; detect features as polygon/polyline |
+| **QCT Coordinate Converter** | NZGD49 → NZTM2000/NZVD2016 with NZGeoid2016 grid |
+| **QCT PENZD Exporter** | Export point layers to PENZD survey CSV |
 
 ---
 
