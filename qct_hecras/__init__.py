@@ -1,15 +1,19 @@
+# -*- coding: utf-8 -*-
+"""QCT HEC-RAS Manager plugin loader."""
+
+import sys
+
+
+def _evict_stale_modules():
+    """Evict previously imported submodules of this plugin from sys.modules so
+    a reinstall or update is picked up without restarting QGIS."""
+    prefix = __name__ + "."
+    for mod_name in [m for m in sys.modules if m.startswith(prefix)]:
+        del sys.modules[mod_name]
+
+
 def classFactory(iface):
-    # Nuke __pycache__ so stale .pyc files never mask updated code
-    import logging
-    import os
-    import shutil
-    _dir = os.path.dirname(__file__)
-    for _root, _dirs, _files in os.walk(_dir):
-        for _d in _dirs:
-            if _d == "__pycache__":
-                try:
-                    shutil.rmtree(os.path.join(_root, _d))
-                except OSError:
-                    logging.getLogger(__name__).debug("Ignored error", exc_info=True)
+    _evict_stale_modules()
     from .plugin import QCTHECRASPlugin
+
     return QCTHECRASPlugin(iface)

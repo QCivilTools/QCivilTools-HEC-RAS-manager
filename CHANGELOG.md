@@ -2,6 +2,19 @@
 
 All notable changes to QCT HEC-RAS Manager.
 
+## 1.1.1 (test version)
+- New **Export** tab after Project: choose plans, results, geometry, flow files, RAS Mapper project and data folders and save them as one ZIP; the exported `.prj` lists only what was exported.
+- New **About** tab: QCivilTools introduction and list of tools with Install / Update (asks first, GitHub over HTTPS only, backup kept).
+- Fix: two QCivilTools menus in the menu bar when several QCivilTools plugins are installed (shared menu helper).
+- Help panel can be hidden with a tick box and has help for every tab; Log has levels and a Copy button; messages shown in status lines are also written to the Log.
+- Window has minimise and maximise buttons and a default size that fits the screen; on close you choose to keep or remove the layers the window added, and the next open starts fresh.
+- Standard QCivilTools logo icon (RAS). Licence changed to GPL-3.0-or-later.
+- Run Manager: no plan is ticked when a project opens, so nothing runs without a deliberate choice.
+- Opening another project clears everything from the previous one: export file name, plan lists, plots, locations, plan editor and result lists.
+- Run Manager: **Cancel** now stops a running Ras.exe (and the compute programs it started) and removes the temporary run folder; before, it only logged "Cancellation requested" while HEC-RAS kept running. The run log now fills live while Ras.exe runs.
+- Run Manager: RAS Commander needs the `psutil` package, which its basic install leaves out, so every plan failed with an "OptionalDependencyError". The plugin now checks for it, tells you to run `pip install psutil` in the OSGeo4W Shell of your QGIS version, and meanwhile runs with RAS Executable instead. **Test engines** reports psutil too. The RAS Controller (COM) error now says HEC-RAS 7 has no COM controller and suggests RAS Executable.
+- The Test button (now **Test engines**) checks Ras.exe, RAS Commander and the RAS Controller separately; before, it only tested the older RAS Controller (COM) and reported "No RAS Controller" even when RAS Commander was installed.
+
 ## 1.1.0
 - Progress bar: a busy/progress indicator (wait cursor, tabs locked) is shown while anything slow runs: project load, HDF scans, result and terrain loading, plot data extraction (with percentage on large meshes), CSV export.
 - Qt6/QGIS 4: remaining enums scoped (`QgsRasterBandStats.Stats.All`, `QgsColorRampShader.Type.Discrete/Interpolated`).

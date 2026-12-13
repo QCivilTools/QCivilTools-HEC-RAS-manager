@@ -19,7 +19,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget,
     QPushButton, QLabel, QLineEdit, QFileDialog, QTreeWidget,
     QTreeWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView,
-    QTextEdit, QSplitter, QGroupBox, QCheckBox, QSlider,
+    QSizeGrip, QTextEdit, QSplitter, QGroupBox, QCheckBox, QSlider,
     QSpinBox, QProgressBar, QMessageBox, QScrollArea,
     QTextBrowser, QAbstractItemView, QComboBox, QGridLayout,
     QFormLayout, QSizePolicy, QInputDialog, QApplication,
@@ -28,6 +28,8 @@ from qgis.PyQt.QtCore import Qt, QSettings, QTimer
 from qgis.PyQt.QtGui import QTextCursor, QFont
 
 from .hecras_reader import parse_prj, find_project_file
+from .export_tab import ExportTabMixin
+from .about_tab import AboutTabMixin
 from .hecras_runner import MultiPlanRunManager
 
 _LOG = logging.getLogger(__name__)
@@ -399,10 +401,40 @@ def _with_busy(text):
     return deco
 
 
-class HECRASDialog(QDialog):
+class _LoggedLabel(QLabel):
+    """A status label whose text is also written to the Log tab."""
+
+    def __init__(self, text="", sink=None, parent=None):
+        super().__init__(text, parent)
+        self._sink = sink
+        self._last = ""
+
+    def setText(self, text):
+        super().setText(text)
+        plain = str(text).strip()
+        if self._sink and plain and plain != self._last:
+            self._last = plain
+            level = "INFO"
+            if plain.startswith(("\u26a0", "Warning")):
+                level = "WARNING"
+            elif plain.startswith(("\u274c", "Error", "No ")):
+                level = "WARNING" if plain.startswith("No ") else "ERROR"
+            QTimer.singleShot(0, lambda: self._sink(plain, level))
+
+
+class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
 
     def __init__(self, iface=None, parent=None):
         super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint)
+        # Closing deletes the window, so the next open starts from defaults.
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.iface = iface
         self._project_data = None
         self._run_manager = None
@@ -439,7 +471,8 @@ class HECRASDialog(QDialog):
         self._project_crs_name = ""
         self._project_crs_auth = ""
         self.setWindowTitle("QCivilTools — HEC-RAS Manager")
-        self.setMinimumSize(1050, 700)
+        self.setMinimumSize(900, 600)
+        self._fit_to_screen()
         self._build_ui()
         self._restore_settings()
 
@@ -498,15 +531,18 @@ class HECRASDialog(QDialog):
         self.tabs = QTabWidget()
         ll.addWidget(self.tabs)
 
-        self._build_project_tab()    # Tab 1: Project Browser + Settings
-        self._build_editor_tab()     # Tab 2: Plan Editor
-        self._build_runner_tab()     # Tab 3: Run Manager
-        self._build_results_tab()    # Tab 4: Result Viewer
-        self._build_animate_tab()    # Tab 5: Animate
-        self._build_postprocess_tab()  # Tab 6: Postprocess (Flow Hydrograph + graph)
-        self._build_log_tab()        # Tab 7: Log
+        self._build_project_tab()    # Project Browser + Settings
+        self._build_export_tab()     # Export project to ZIP
+        self._build_editor_tab()     # Plan Editor
+        self._build_runner_tab()     # Run Manager
+        self._build_results_tab()    # Result Viewer
+        self._build_animate_tab()    # Animate
+        self._build_postprocess_tab()  # Postprocess (Flow Hydrograph + graph)
+        self._build_log_tab()        # Log
+        self.about_tab = self._build_about_tab()
+        self.tabs.addTab(self.about_tab, "About")   # last tab
 
-        self.status_lbl = QLabel("No project loaded.")
+        self.status_lbl = _LoggedLabel("No project loaded.", self._status_to_log)
         _status_row = QHBoxLayout()
         _status_row.addWidget(self.status_lbl, 1)
         self.busy_lbl = QLabel("")
@@ -519,16 +555,61 @@ class HECRASDialog(QDialog):
         self.busy_bar.setMinimumWidth(220)
         self.busy_bar.setVisible(False)
         _status_row.addWidget(self.busy_bar)
+        self.help_toggle = QCheckBox("📖 Help panel")
+        self.help_toggle.setToolTip("Show or hide the guide on the right")
+        _status_row.addWidget(self.help_toggle)
         ll.addLayout(_status_row)
 
         splitter.addWidget(left)
         self._help_browser, help_panel = self._build_help_panel()
         splitter.addWidget(help_panel)
-        splitter.setSizes([740, 300])
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([760, 320])
+        self._help_panel = help_panel
+        shown = QSettings().value("QCTHECRASManager/help_panel", True)
+        shown = str(shown).lower() not in ("false", "0")
+        self.help_toggle.setChecked(shown)
+        help_panel.setVisible(shown)
+        self.help_toggle.toggled.connect(self._help_toggled)
 
         # Update help content whenever the user switches tabs
-        self.tabs.currentChanged.connect(self._update_help_panel)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         ml.addWidget(splitter)
+        grip_row = QHBoxLayout()
+        grip_row.addStretch(1)
+        grip_row.addWidget(QSizeGrip(self))
+        ml.addLayout(grip_row)
+        self._update_help_panel(0)
+
+    def _fit_to_screen(self):
+        """Default size that fits the screen the window opens on."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1300, 800)
+            return
+        area = screen.availableGeometry()
+        self.resize(min(1400, int(area.width() * 0.9)), min(860, int(area.height() * 0.9)))
+
+    def _help_toggled(self, on):
+        self._help_panel.setVisible(on)
+        QSettings().setValue("QCTHECRASManager/help_panel", bool(on))
+
+    def _on_tab_changed(self, index):
+        self._update_help_panel(index)
+        self._about_tab_changed(index)
+
+    def _status_to_log(self, text, level):
+        """Repeat a status-line message in the Log (unless it was just logged)."""
+        if not hasattr(self, "log_text"):
+            return
+        plain = text.lstrip("\u2705\u26a0\u274c\u2139\ufe0f ")
+        if plain == getattr(self, "_last_log_msg", None):
+            return
+        try:
+            self.append_log(plain, level)
+        except RuntimeError:
+            _LOG.debug("Log already closed", exc_info=True)
 
     # ══════════════════════════════════════════════════════════════════════════
     # TAB 1 — Project Browser + Settings
@@ -619,8 +700,9 @@ class HECRASDialog(QDialog):
         progid_row.addWidget(QLabel("COM ProgID:"))
         self.txt_ras_progid = QLineEdit()
         self.txt_ras_progid.setPlaceholderText("blank = auto-detect (RAS701→RAS700→…)")
-        btn_test = QPushButton("Test")
-        btn_test.setFixedWidth(60)
+        btn_test = QPushButton("Test engines")
+        btn_test.setToolTip("Check Ras.exe, RAS Commander and the RAS Controller (COM)")
+        btn_test.setFixedWidth(100)
         btn_test.clicked.connect(self._test_controller)
         progid_row.addWidget(self.txt_ras_progid)
         progid_row.addWidget(btn_test)
@@ -3539,7 +3621,7 @@ class HECRASDialog(QDialog):
         self.pp_sub.addTab(pf_page, "📏 Profile")
 
         fl.addWidget(self.pp_sub)
-        self.fh_status = QLabel("")
+        self.fh_status = _LoggedLabel("", self._status_to_log)
         self.fh_status.setWordWrap(True)
         fl.addWidget(self.fh_status)
         lay.addWidget(fg)
@@ -4417,8 +4499,12 @@ class HECRASDialog(QDialog):
         btn_save = QPushButton("Save…")
         btn_save.setFixedWidth(80)
         btn_save.clicked.connect(self._save_log)
+        btn_copy = QPushButton("Copy")
+        btn_copy.setFixedWidth(80)
+        btn_copy.clicked.connect(self._copy_log)
         btn_row.addStretch()
         btn_row.addWidget(btn_clr)
+        btn_row.addWidget(btn_copy)
         btn_row.addWidget(btn_save)
         lay.addLayout(btn_row)
         self.tabs.addTab(w, "Log")
@@ -4454,7 +4540,7 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB0 = """
-        <h2>🌊 QCT HEC-RAS Manager <span style="font-size:9px;color:#7f8c8d;">v1.1.0</span></h2>
+        <h2>🌊 QCT HEC-RAS Manager <span style="font-size:9px;color:#7f8c8d;">v__VERSION__</span></h2>
         <p style="margin:2px 0 6px;">Complete HEC-RAS 2D workflow manager for QGIS — browse
         projects, edit plans, run simulations, load flood results, extract flow
         hydrographs, and animate results without opening HEC-RAS.</p>
@@ -4488,7 +4574,7 @@ class HECRASDialog(QDialog):
         <div class="step">
           <b>From ZIP</b> (recommended)<br>
           1. <b>Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP</b><br>
-          2. Browse to <code>qct_hecras_manager_v1.1.0.zip</code> → <b>Install Plugin</b><br>
+          2. Browse to the downloaded QCT HEC-RAS Manager ZIP file → <b>Install Plugin</b><br>
           3. Plugin appears under <b>QCivilTools ▸ HEC-RAS Manager</b> and as toolbar 🌊
         </div>
         <div class="step">
@@ -4501,12 +4587,13 @@ class HECRASDialog(QDialog):
 
         <h3>🚀 Quick Start</h3>
         <div class="step">
-          1. <b>Tab 1</b>: Browse to a <code>.prj</code> file or folder → project loads<br>
-          2. <b>Tab 2</b>: Edit plan files and configure HDF5 output variables<br>
-          3. <b>Tab 3</b>: Tick plans → Run Selected Plans<br>
-          4. <b>Tab 4</b>: Select plan → variable → time step → Load to QGIS<br>
-          5. <b>Tab 5</b>: Animate results over time on the QGIS canvas<br>
-          6. <b>Tab 6</b>: Extract and plot flow hydrographs at any cross-section
+          1. <b>Project</b>: Browse to a <code>.prj</code> file or folder → project loads<br>
+          2. <b>Export</b>: Save chosen plans and results as a ZIP file<br>
+          3. <b>Plan Editor</b>: Edit plan files and configure HDF5 output variables<br>
+          4. <b>Run Manager</b>: Tick plans → Run Selected Plans<br>
+          5. <b>Result Viewer</b>: Select plan → variable → time step → Load to QGIS<br>
+          6. <b>Animate</b>: Animate results over time on the QGIS canvas<br>
+          7. <b>Postprocess</b>: Extract and plot flow hydrographs at any cross-section
         </div>
 
         <h3>🔧 Troubleshooting</h3>
@@ -4523,7 +4610,7 @@ class HECRASDialog(QDialog):
           <tr><td>COM bitness error</td>
               <td>Expected — use <b>RAS Executable</b> engine instead.</td></tr>
           <tr><td>Cross-section bbox mismatch</td>
-              <td>CRS mismatch — plugin auto-syncs project CRS on load; check Log tab (Tab 7) for details.</td></tr>
+              <td>CRS mismatch — plugin auto-syncs project CRS on load; check the Log tab for details.</td></tr>
           <tr><td>Stale results after reinstall</td>
               <td>Disable → re-enable plugin in Plugin Manager to flush <code>__pycache__</code>.</td></tr>
         </table>
@@ -4532,7 +4619,7 @@ class HECRASDialog(QDialog):
         </p>
     """
     _HELP_TAB1 = """
-        <h2>Tab 2 — Plan Editor</h2>
+        <h2>Plan Editor</h2>
         <div class="step">
           Select a plan → the raw <code>.pXX</code> file is loaded into the text editor.
           Edit any line directly.
@@ -4595,9 +4682,9 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB2 = """
-        <h2>Tab 3 — Run Manager</h2>
+        <h2>Run Manager</h2>
         <div class="step">
-          1. Tick plans to run<br>
+          1. Tick plans to run (none are ticked when a project opens, so nothing runs without your choice)<br>
           2. Choose <b>Sequential</b> or <b>Parallel</b> mode<br>
           3. Select run engine<br>
           4. Click <b>▶ Run Selected Plans</b>
@@ -4624,20 +4711,20 @@ class HECRASDialog(QDialog):
           ✖ <b>RAS Controller (COM)</b> — incompatible with 64-bit QGIS Python
           due to bitness mismatch with 32-bit HEC-RAS COM server. Do not use.
         </div>
-        <h3>Settings (Tab 1)</h3>
+        <h3>Settings (Project tab)</h3>
         <ul>
           <li>Set <b>RAS Executable</b> path to your <code>Ras.exe</code></li>
           <li>Use <b>Auto-find</b> to scan common HEC-RAS install locations</li>
           <li>Settings are saved to QGIS QSettings and restored on next launch</li>
         </ul>
         <div class="warn">
-          ⚠ Progress is reported live in the <b>Log</b> tab (Tab 6).
+          ⚠ Progress is reported live in the <b>Log</b> tab.
           Each plan's stdout/stderr is captured and colour-coded.
         </div>
     """
 
     _HELP_TAB3 = """
-        <h2>Tab 4 — Result Viewer</h2>
+        <h2>Result Viewer</h2>
         <div class="step">
           1. Click <b>↺ Scan for HDFs</b> (auto-runs on project load)<br>
           2. Select a <b>Plan</b> — plan HDF and postprocessing HDF shown<br>
@@ -4707,7 +4794,7 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB4 = """
-        <h2>Tab 5 — Animate</h2>
+        <h2>Animate</h2>
         <div class="step">
           Loads all time steps for a variable into memory, then steps
           through them live on the QGIS canvas as a point layer.
@@ -4728,7 +4815,7 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB5 = """
-        <h2>Tab 6 — Postprocess</h2>
+        <h2>Postprocess</h2>
         <div class="step">
           <b>Plan Selection</b> at the top is independent of the Result Viewer
           tab — pick the plan and 2D Flow Area to analyse here directly.
@@ -4853,7 +4940,7 @@ class HECRASDialog(QDialog):
 
         <div class="warn">
           ⚠ If the status bar reports the line falls outside the mesh extent,
-          this means a CRS mismatch — the Log tab (Tab 7) will show both the
+          this means a CRS mismatch — the Log tab will show both the
           project CRS and the HDF's native CRS so you can verify and correct
           the project CRS via <b>Project ▸ Properties ▸ CRS</b> in QGIS.
         </div>
@@ -4874,7 +4961,7 @@ class HECRASDialog(QDialog):
     """
 
     _HELP_TAB6 = """
-        <h2>Tab 7 — Log</h2>
+        <h2>Log</h2>
         <div class="step">
           All plugin activity is written here in real time.
         </div>
@@ -4886,12 +4973,79 @@ class HECRASDialog(QDialog):
         </ul>
         <div class="step">
           HEC-RAS console output from each plan run is also captured here.
-          Use <b>Clear Log</b> to reset.
+          Every line has a time and a level (INFO, SUCCESS, WARNING, ERROR),
+          and messages shown in the status lines are repeated here.
+          Use <b>Clear</b> to reset, <b>Copy</b> to copy the log, or
+          <b>Save</b> to write it to a text file.
         </div>
+        <h3>Closing the window</h3>
+        <ul>
+          <li>If this window added layers to your project, you are asked whether
+              to keep them or remove them (with their temporary files).</li>
+          <li>Closing clears everything you entered, so the next time you open
+              the tool it starts fresh.</li>
+          <li>Only these are remembered: the HEC-RAS paths on the Project tab,
+              the Help panel tick box, and the Include test versions choice on
+              the About tab.</li>
+        </ul>
     """
 
-    _HELP_PAGES = [_HELP_TAB0, _HELP_TAB1, _HELP_TAB2, _HELP_TAB3, _HELP_TAB4,
-                   _HELP_TAB5, _HELP_TAB6]
+    _HELP_EXPORT = """
+        <h2>📦 Export project to ZIP</h2>
+        <p>Save part or all of the loaded HEC-RAS project as one ZIP file, for
+        archiving or for sending to someone else. Choose which plans and which
+        results to include, as in HEC-RAS.</p>
+        <div class="step"><b>Steps</b><br>
+          1. Load a project on the <b>Project</b> tab.<br>
+          2. <b>Plans and results:</b> tick the plans to export. Tick
+             <b>Results</b> to include that plan's result file (.hdf); leave it
+             unticked to export the plan setup only, which is much smaller.<br>
+          3. <b>Geometry and flow files:</b> the files used by the ticked plans
+             are ticked for you. Untick the box under the list to choose
+             them yourself.<br>
+          4. <b>RAS Mapper and data:</b> tick the .rasmap project and the
+             data folders you need (Terrain, Land Cover, Soils ...).<br>
+          5. Choose the ZIP file name and click <b>Export to ZIP</b>.
+        </div>
+        <h3>Good to know</h3>
+        <ul>
+          <li>The .prj inside the ZIP lists only the plans, geometry and flow
+              files you exported, so it opens in HEC-RAS without missing-file
+              messages. Your original project is not changed.</li>
+          <li>File names and folders are kept. Unzip, then open the .prj.</li>
+          <li>The size shown is before compression; result files compress well.</li>
+          <li>Save the ZIP outside the project folder.</li>
+          <li><b>Cancel</b> stops the export and removes the partial ZIP.</li>
+          <li>The Log tab records what was written.</li>
+        </ul>
+    """
+
+    _HELP_ABOUT = """
+        <h2>ℹ About QCivilTools</h2>
+        <p>This tab introduces the QCivilTools suite and lists every QCivilTools
+        tool with the version you have and the newest version.</p>
+        <div class="step"><b>Steps</b><br>
+          1. Click <b>Check for updates</b> (done for you the first time you open
+             this tab).<br>
+          2. Click <b>Install</b>, <b>Update</b> or <b>Reinstall</b> beside a tool,
+             or <b>Update all</b>. You are always asked first.<br>
+          3. Select a tool to read what changed in its newest version.
+        </div>
+        <h3>Good to know</h3>
+        <ul>
+          <li>Tools are downloaded from QCivilTools on GitHub over HTTPS only and
+              checked before they are installed. The copy they replace is kept in
+              the <code>qct_plugin_backups</code> folder next to your QGIS plugins
+              folder.</li>
+          <li>Newer test versions are listed only if you tick <b>Include test
+              versions</b>. Your choice is remembered.</li>
+          <li>Updating this tool takes effect after restarting QGIS.</li>
+          <li>No Python packages are installed from here.</li>
+        </ul>
+    """
+
+    _HELP_PAGES = [_HELP_TAB0, _HELP_EXPORT, _HELP_TAB1, _HELP_TAB2, _HELP_TAB3,
+                   _HELP_TAB4, _HELP_TAB5, _HELP_TAB6, _HELP_ABOUT]
 
     def _build_help_panel(self):
         panel = QWidget()
@@ -4906,7 +5060,8 @@ class HECRASDialog(QDialog):
     def _update_help_panel(self, tab_idx):
         pages = self._HELP_PAGES
         html = pages[tab_idx] if tab_idx < len(pages) else pages[0]
-        self._help_browser.setHtml(self._HELP_CSS + html)
+        self._help_browser.setHtml(
+            self._HELP_CSS + html.replace("__VERSION__", self._read_plugin_version()))
 
     # ══════════════════════════════════════════════════════════════════════════
     # Project loading
@@ -4941,6 +5096,7 @@ class HECRASDialog(QDialog):
         # or a stale CRS reference behind.
         if self._project_data is not None:
             self._qct_cleanup_all()
+        self._reset_project_widgets()
 
         self._project_data = parse_prj(prj)
         self._populate_browser()
@@ -4956,6 +5112,45 @@ class HECRASDialog(QDialog):
         self.status_lbl.setText(f"✅ Project loaded: {prj}")
         self.append_log(f"Project loaded: {prj}", "SUCCESS")
         self._load_project_units_crs()
+        self._xp_project_loaded()
+
+    def _reset_project_widgets(self):
+        """Clear everything that belongs to the previous project, so nothing from
+        it (names, lists, plots, file names) shows after a new project is opened."""
+        self._anim_timer.stop()
+        self._cancel_background()
+        self._xp_cancel = False
+        self._pp_reset_chart_area()
+        self._pp_last_stamps = self._pp_last_flow_arr = self._pp_last_col_names = None
+        self._pp_last_plan_name = self._pp_last_xs_name = None
+        self._pp_last_profile = self._pp_panels = None
+        self._fh_point_xy = None
+        self._fh_xs_layer = None
+        self._fh_drawn_line = None
+        self._pp_sections = []
+        self._pp_points = []
+        self.fh_status.setText("")
+        self._pp_refresh_locations()
+        for combo in (self.rv_plan_combo, self.rv_area_combo, self.rv_var_combo,
+                      self.rv_time_combo, self.pp_plan_combo, self.pp_area_combo,
+                      self.anim_plan_combo, self.anim_area_combo, self.anim_var_combo,
+                      self.pe_combo):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.blockSignals(False)
+        self.rv_info_lbl.setText("—")
+        self.rv_terrain_lbl.setText("—")
+        self.rv_rasmap_path.clear()
+        self.anim_time_lbl.setText("—")
+        self.anim_slider.setRange(0, 0)
+        self._anim_index = 0
+        self._anim_stamps = []
+        self.pe_raw.clear()
+        self.pe_path_lbl.setText("No plan loaded.")
+        self.tbl_run_plans.setRowCount(0)
+        self.lbl_project_info.setText("")
+        self.xp_zip.clear()
+        self.xp_summary.setText("")
 
     # ── Units + CRS ───────────────────────────────────────────────────────────
     def _load_project_units_crs(self):
@@ -5609,7 +5804,8 @@ class HECRASDialog(QDialog):
         for row, p in enumerate(plans):
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            chk.setCheckState(Qt.CheckState.Checked)
+            # Nothing is ticked by default: plans never run without a deliberate choice.
+            chk.setCheckState(Qt.CheckState.Unchecked)
             self.tbl_run_plans.setItem(row, 0, chk)
             self.tbl_run_plans.setItem(row, 1, QTableWidgetItem(p.get("title", "") or p["short_id"]))
             self.tbl_run_plans.setItem(row, 2, QTableWidgetItem(p["short_id"]))
@@ -5765,6 +5961,39 @@ class HECRASDialog(QDialog):
             self.txt_ras_exe.setText(p)
 
     def _test_controller(self):
+        """Check the three ways of running plans and say which are available."""
+        import importlib
+        lines = []
+        exe = self.txt_ras_exe.text().strip()
+        if exe and os.path.isfile(exe):
+            lines.append(f"✅ RAS Executable: found\n    {exe}")
+        elif exe:
+            lines.append(f"❌ RAS Executable: file not found\n    {exe}")
+        else:
+            lines.append("❌ RAS Executable: no path set (use Browse)")
+        try:
+            from .hecras_runner import _setup_rc_path
+            found = _setup_rc_path()
+        except (ImportError, OSError):
+            found = False
+        if found:
+            rc = importlib.import_module("ras_commander")
+            ver = getattr(rc, "__version__", "")
+            lines.append(f"✅ RAS Commander: found {ver}\n    {os.path.dirname(rc.__file__)}")
+            from .hecras_runner import psutil_available
+            if not psutil_available():
+                lines.append(
+                    "❌ psutil: missing. RAS Commander cannot run plans without it.\n"
+                    "    In the OSGeo4W Shell of this QGIS version run:  pip install psutil\n"
+                    "    then restart QGIS. Until then runs use RAS Executable.")
+        else:
+            lines.append(
+                "❌ RAS Commander: not found by this QGIS.\n"
+                "    It must be installed for the QGIS version you are running\n"
+                "    (QGIS 3.x and 4.x each have their own Python): open that\n"
+                "    version's OSGeo4W Shell, run  pip install ras-commander,\n"
+                "    then restart QGIS.")
+        controller = "not available"
         try:
             import win32com.client
             progid = self.txt_ras_progid.text().strip()
@@ -5774,17 +6003,19 @@ class HECRASDialog(QDialog):
             for pid in candidates:
                 try:
                     win32com.client.Dispatch(pid)
-                    QMessageBox.information(self, "Controller OK",
-                                            f"Connected: {pid}")
-                    return
+                    controller = f"connected: {pid}"
+                    break
                 except Exception:
                     _LOG.debug("Ignored error", exc_info=True)
-            QMessageBox.warning(self, "Controller Failed",
-                                "No RAS Controller COM object found.\n"
-                                "Check HEC-RAS is installed and registered.")
         except ImportError:
-            QMessageBox.warning(self, "win32com Missing",
-                                "pywin32 not installed. Use RAS Executable engine instead.")
+            controller = "pywin32 not installed"
+        mark = "✅" if controller.startswith("connected") else "➖"
+        lines.append(f"{mark} RAS Controller (COM, older method): {controller}\n"
+                     "    Only needed if you choose the RAS Controller engine;\n"
+                     "    RAS Commander and RAS Executable do not use it.")
+        text = "\n\n".join(lines)
+        self.append_log("Engine check:\n" + text, "INFO")
+        QMessageBox.information(self, "Run engines", text)
 
     def _save_settings(self):
         s = QSettings()
@@ -5807,10 +6038,14 @@ class HECRASDialog(QDialog):
     def append_log(self, message, level="INFO"):
         icons = {"SUCCESS": "✅", "WARNING": "⚠️", "ERROR": "❌", "INFO": "ℹ️"}
         ts = datetime.now().strftime("%H:%M:%S")
-        self.log_text.append(f"[{ts}] {icons.get(level, '•')} {message}")
+        self._last_log_msg = message
+        self.log_text.append(f"[{ts}] {level:<7} {icons.get(level, '•')} {message}")
         c = self.log_text.textCursor()
         c.movePosition(QTextCursor.MoveOperation.End)
         self.log_text.setTextCursor(c)
+
+    def _copy_log(self):
+        QApplication.clipboard().setText(self.log_text.toPlainText())
 
     def _save_log(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -6024,9 +6259,56 @@ class HECRASDialog(QDialog):
             self.append_log(f"Style error: {e}\n{traceback.format_exc()[-200:]}", "WARNING")
 
     def closeEvent(self, event):
+        """Cancel background work, ask Keep / Remove for the layers this window
+        added, then let the window delete itself so it reopens at defaults."""
+        if getattr(self, "_busy_depth", 0) > 0 or getattr(self, "_xp_busy", False):
+            QMessageBox.information(
+                self, "QCT HEC-RAS Manager",
+                "A process is still running. Wait for it to finish, then close the window.")
+            event.ignore()
+            return
         self._anim_timer.stop()
-        self._qct_cleanup_all()
+        self._cancel_background()
+        from qgis.core import QgsProject
+        proj = QgsProject.instance()
+        alive = [i for i in self._qct_temp_layer_ids if proj.mapLayer(i) is not None]
+        remove = True
+        if alive:
+            box = QMessageBox(self)
+            box.setWindowTitle("Close HEC-RAS Manager")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(f"This window added {len(alive)} layer(s) to the project.\n\n"
+                        "Keep them in the project, or remove them (and their temporary files)?")
+            btn_keep = box.addButton("Keep layers", QMessageBox.ButtonRole.AcceptRole)
+            btn_remove = box.addButton("Remove layers", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(btn_keep)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_keep:
+                remove = False
+            elif clicked is not btn_remove:
+                event.ignore()
+                return
+        self._qct_cleanup_all(remove_layers=remove)
         super().closeEvent(event)
+
+    def _cancel_background(self):
+        """Stop runs and map tools before the window goes."""
+        runner = getattr(self, "_run_manager", None)
+        if runner is not None:
+            try:
+                runner.cancel()
+            except (AttributeError, RuntimeError):
+                _LOG.debug("Run manager cancel ignored", exc_info=True)
+        self._xp_cancel = True
+        tool = getattr(self, "_fh_maptool", None)
+        if tool is not None and self.iface is not None:
+            try:
+                self.iface.mapCanvas().unsetMapTool(tool)
+            except RuntimeError:
+                _LOG.debug("Map tool already gone", exc_info=True)
+        self._fh_maptool = None
 
     def _qct_track_layer(self, layer):
         """Register a QGIS layer this plugin added, so it can be removed on close."""
@@ -6041,11 +6323,16 @@ class HECRASDialog(QDialog):
         if path:
             self._qct_temp_paths.append(path)
 
-    def _qct_cleanup_all(self):
-        """Remove all QGIS layers and temp files created by this plugin session."""
+    def _qct_cleanup_all(self, remove_layers=True):
+        """Clear this window's session. With remove_layers, also remove the QGIS
+        layers it added and their temporary files; otherwise keep both."""
         from qgis.core import QgsProject
         proj = QgsProject.instance()
         self._pp_clear_marker()
+        if not remove_layers:
+            self._qct_temp_layer_ids.clear()
+            self._qct_temp_paths.clear()
+            self._anim_gpkg = None
 
         # Remove tracked map layers
         for lyr_id in list(self._qct_temp_layer_ids):

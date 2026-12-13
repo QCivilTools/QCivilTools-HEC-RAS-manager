@@ -7,8 +7,8 @@
   [![QGIS](https://img.shields.io/badge/QGIS-3.38%E2%80%934.x-green)](https://qgis.org)
   [![HEC-RAS](https://img.shields.io/badge/HEC--RAS-6.x%20%2F%207.x-blue)](https://www.hec.usace.army.mil/software/hec-ras/)
   [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
-  [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
-  [![Version](https://img.shields.io/badge/Version-1.1.0-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+  [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
+  [![Version](https://img.shields.io/badge/Version-1.1.1-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 </div>
 
 ---
@@ -17,17 +17,27 @@ Browse projects, edit plans, run simulations, load flood results, extract flow h
 
 ## Features
 
-> **v1.1.0** – a progress bar now appears whenever a slow process runs (project load, scans, result/terrain loading, plot extraction, CSV export), with a wait cursor and tabs locked until it finishes. See [CHANGELOG.md](CHANGELOG.md).
+> **v1.1.1 (test version)** – new **Export** tab: save chosen plans, results, geometry, flow files and data as one ZIP. New **About** tab with the list of QCivilTools tools. Shared QCivilTools menu fix, Help panel tick box, Log levels and Copy, keep/remove layers on close. See [CHANGELOG.md](CHANGELOG.md).
 
 | Tab | Name | What it does |
 |-----|------|-------------|
-| 1 | **Project Browser** | Load `.prj` projects, auto-detect result HDFs, auto-sync QGIS CRS to model CRS |
-| 2 | **Plan Editor** | Edit raw `.pXX` plan files; configure HDF5 output variables via a checklist mirroring HEC-RAS's *Output Control Options → HDF5 Write Parameters* dialog |
-| 3 | **Run Manager** | Sequential or parallel runs via RAS Commander or direct `Ras.exe`; per-plan core-count control |
-| 4 | **Result Viewer** | Load Depth, WSE, Velocity, or Bed Level as point or cell-mesh QGIS layers; load terrain from `.rasmap`; launch RAS Mapper |
-| 5 | **Animate** | Step through all timesteps live on the QGIS canvas with colour-ramped cell-mesh layer |
-| 6 | **Postprocess** | Time series (section or point: flow, velocity, depth, WSE with mean/max) and longitudinal profile (terrain, max WSE, max depth, max flow); save PNG/CSV |
-| 7 | **Log** | Full colour-coded activity log |
+| 1 | **Project + Settings** | Load `.prj` projects, auto-detect result HDFs, auto-sync QGIS CRS to model CRS |
+| 2 | **Export** | Choose plans, results, geometry, flow files, RAS Mapper project and data folders, and save them as one ZIP (like HEC-RAS *Archive project*); the exported `.prj` lists only what was exported |
+| 3 | **Plan Editor** | Edit raw `.pXX` plan files; configure HDF5 output variables via a checklist mirroring HEC-RAS's *Output Control Options → HDF5 Write Parameters* dialog |
+| 4 | **Run Manager** | Sequential or parallel runs via RAS Commander or direct `Ras.exe`; per-plan core-count control |
+| 5 | **Result Viewer** | Load Depth, WSE, Velocity, or Bed Level as point or cell-mesh QGIS layers; load terrain from `.rasmap`; launch RAS Mapper |
+| 6 | **Animate** | Step through all timesteps live on the QGIS canvas with colour-ramped cell-mesh layer |
+| 7 | **Postprocess** | Time series (section or point: flow, velocity, depth, WSE with mean/max) and longitudinal profile (terrain, max WSE, max depth, max flow); save PNG/CSV |
+| 8 | **Log** | Time-stamped activity log (INFO, SUCCESS, WARNING, ERROR) with Clear, Copy and Save |
+| 9 | **About** | Introduction to QCivilTools and the list of QCivilTools tools with Install / Update |
+
+### Export tab
+
+1. Load a project, open **Export**.
+2. Tick the plans; tick **Results** per plan to include its `.hdf` (leave unticked for a small, setup-only export).
+3. The geometry and flow files used by the ticked plans are ticked for you (or choose them yourself).
+4. Tick the `.rasmap` and the data folders (Terrain, Land Cover, ...).
+5. Choose the ZIP name and click **Export to ZIP**. Cancel removes the partial ZIP.
 
 ### Result Viewer
 - **Variables**: Depth (WSE − terrain), Water Surface Elevation, Velocity (face-averaged), Bed Level (static terrain)
@@ -127,7 +137,7 @@ NumPy and SciPy are bundled with QGIS and need no separate install.
 
 ### From ZIP (recommended)
 
-1. Download `qct_hecras_manager_v1.1.0.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+1. Download `QCT-HEC-RAS-Manager-1_1_1.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 2. In QGIS: **Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP**
 3. Browse to the downloaded ZIP → **Install Plugin**
 4. The plugin appears under **QCivilTools ▸ HEC-RAS Manager** and as a 🌊 toolbar button
@@ -150,19 +160,20 @@ When reinstalling a new version, QGIS may run stale `.pyc` bytecode. To force a 
 2. Close QGIS completely
 3. Reopen QGIS → Install from ZIP again
 
-The plugin nukes `__pycache__` on every `classFactory()` call to prevent this automatically.
+The plugin also clears its cached modules on every load to prevent this automatically.
 
 ---
 
 ## Quick Start
 
 ```
-1. Tab 1  → Browse to a .prj file or folder → project loads and CRS auto-syncs
-2. Tab 2  → (optional) Configure HDF5 output variables for next run
-3. Tab 3  → Tick plans → Run Selected Plans
-4. Tab 4  → Select plan → Variable → Time step → Load to QGIS
-5. Tab 5  → Load variable → Play to animate over time
-6. Tab 6  → Select plan/area → Time series (section or point) or Profile → 📊 Plot
+1. Project  → Browse to a .prj file or folder → project loads and CRS auto-syncs
+2. Export   → (optional) Save chosen plans and results as a ZIP
+3. Plan Editor → (optional) Configure HDF5 output variables for next run
+4. Run Manager → Tick plans → Run Selected Plans
+5. Result Viewer → Select plan → Variable → Time step → Load to QGIS
+6. Animate  → Load variable → Play to animate over time
+7. Postprocess → Select plan/area → Time series (section or point) or Profile → 📊 Plot
 ```
 
 ---
@@ -212,17 +223,22 @@ The QCT suite targets civil engineering and surveying workflows in New Zealand:
 
 ```
 qct_hecras/
-├── __init__.py            # Plugin entry point; nukes __pycache__ on every load
+├── __init__.py            # Plugin entry point; clears cached modules on every load
 ├── plugin.py              # Registers menu/toolbar actions
-├── hecras_dialog.py       # Main dialog — all 7 tabs (~4 000 lines)
+├── qct_menu_helper.py     # Shared QCivilTools menu
+├── hecras_dialog.py       # Main dialog and most tabs
+├── export_tab.py          # Export tab (screen)
+├── export_core.py         # Export tab (scan project, write ZIP)
+├── about_tab.py           # About tab (screen)
+├── core/qct_suite.py      # QCivilTools tool list, install and update
 ├── plan_hdf_raster.py     # HDF → QGIS layer conversion (point, cell mesh, raster)
 ├── hecras_reader.py       # .prj / .pXX parser
 ├── hecras_runner.py       # Plan execution (RAS Commander / Ras.exe)
 ├── rasmap_reader.py       # .rasmap XML parser (stored maps, terrains)
 ├── postprocessing_reader.py # Post-processing HDF reader
 ├── ras_hdf_reader.py      # Low-level HDF5 utilities
-├── icon.png               # Plugin icon (256 px)
-├── icons/                 # Standard sizes: 16, 24, 32, 48, 64, 128, 256 px
+├── icon.png               # Plugin icon (32 px)
+├── qct_hecras_icon_*.png  # Icon sizes 24 to 256 px; qct_hecras_badge.svg is the source
 └── metadata.txt           # QGIS plugin metadata
 ```
 
@@ -250,7 +266,7 @@ qct_hecras/
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+GPL-3.0-or-later — see [LICENSE](LICENSE) for details.
 
 ---
 

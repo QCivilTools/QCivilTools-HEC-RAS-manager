@@ -1,0 +1,23 @@
+{
+  "plugins": [
+    {"owner": "QCivilTools", "repo": "QCivilTools-PluginManager", "folder": "qct_pluginmanager", "name": "QCivilTools GitHub Plugin Manager",
+     "purpose": "Installs and updates QCivilTools plugins"},
+    {"owner": "QCivilTools", "repo": "QCT-GIS2DXF-Exporter", "folder": "QCT_GIS2DXF", "released": "1.1.1", "name": "QCT GIS2DXF Exporter",
+     "purpose": "Exports vectors and rasters to AutoCAD DXF"},
+    {"owner": "QCivilTools", "repo": "QCivilTools-HEC-RAS-manager", "folder": "qct_hecras", "name": "QCT HEC-RAS Manager",
+     "purpose": "Runs HEC-RAS 2D plans and shows results"},
+    {"owner": "QCivilTools", "repo": "QCT-NZ-Elevation-Imagery-Importer", "folder": "qct_nz_elevation_imagery_importer", "name": "QCT NZ Elevation & Imagery Importer",
+     "purpose": "Streams LINZ elevation and aerial imagery",
+     "update_note": "Updating resets its dataset list and saved tile indexes to the ones in the ZIP. Your current copy is kept in the backup folder."},
+    {"owner": "QCivilTools", "repo": "QCivilTools-RasterTools", "folder": "qct_rastertools", "name": "QCT Raster Tools",
+     "purpose": "Merges, clips and resamples rasters"},
+    {"owner": "QCivilTools", "repo": "QCT-Road-Design-Suite", "folder": "qct_road_design_suite", "name": "QCT Road Design Suite",
+     "purpose": "Road alignments, corridors and TIN surfaces", "replaces": ["QCT Road Corridor"]},
+    {"owner": "QCivilTools", "repo": "QCT-Surface-Designer", "folder": "qct_surface_designer", "name": "QCT Surface Designer",
+     "purpose": "TIN surfaces, contours and cut/fill"},
+    {"owner": "QCivilTools", "repo": "QCivilTools-VectorTools", "folder": "qct_vectortools", "name": "QCT Vector Tools",
+     "purpose": "Combines and clips vector layers"},
+    {"owner": "QCivilTools", "repo": "QCivilTools-Watershed-delineation", "folder": "qct_watershed", "name": "QCT Watershed Delineation",
+     "purpose": "Catchments and streams from a DEM"}
+  ]
+}

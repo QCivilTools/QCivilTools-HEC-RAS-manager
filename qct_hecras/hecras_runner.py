@@ -43,6 +43,21 @@ def _init_rc(prj_folder, ras_exe, ras_obj):
     init_ras_project(prj_folder, ras_exe, **kwargs)
 
 
+def psutil_available():
+    """RAS Commander needs psutil to supervise runs; its core install omits it."""
+    try:
+        import psutil  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+PSUTIL_HELP = (
+    "RAS Commander needs the 'psutil' package, which is not installed for this QGIS. "
+    "Open the OSGeo4W Shell of this QGIS version and run:  pip install psutil  "
+    "then restart QGIS. Running with RAS Executable instead.")
+
+
 def _setup_rc_path():
     """Add ras_commander to sys.path from qct_ras_results if not already importable."""
     try:
@@ -151,6 +166,8 @@ class PlanRunner(QThread):
                 self.emit_log(
                     f"Results collected: {moved} file(s) moved to project, "
                     f"{skipped} skipped (unchanged).")
+            elif self._cancelled:
+                self.emit_log("Run cancelled - results NOT moved. Removing the temp folder.")
             else:
                 self.emit_log(
                     f"Run failed — results NOT moved. "
@@ -193,6 +210,9 @@ class PlanRunner(QThread):
         """
         if not _setup_rc_path():
             self.emit_log("RAS Commander not available — falling back to subprocess runner.")
+            return None
+        if not psutil_available():
+            self.emit_log(PSUTIL_HELP)
             return None
         try:
             from ras_commander import init_ras_project, RasCmdr, RasPrj  # noqa: F401,F811
@@ -260,33 +280,78 @@ class PlanRunner(QThread):
             return False
         cmd = [self.ras_exe, "-c", run_prj]
         self.emit_log(f"Launching headless: {self.ras_exe} -c {run_prj}")
+        import queue
+        import threading
         try:
-            # Use list form (no shell=True) — avoids shell injection risk and
-            # correctly handles paths with spaces on Windows without quoting.
-            # capture_output=True: redirects both stdout+stderr to pipes,
-            # preventing HEC-RAS GUI/TCU dialog from appearing.
-            result = subprocess.run(  # nosec B603
+            # List form, no shell. Output goes to pipes so HEC-RAS does not open a
+            # console / TCU window; it is read live so the log fills as it runs.
+            proc = subprocess.Popen(  # nosec B603
                 cmd,
                 shell=False,  # nosec B603
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 cwd=os.path.dirname(run_prj))
-            # Emit captured output to log
-            for line in (result.stdout or "").splitlines():
-                if line.strip():
-                    self.emit_log(line.strip())
-            if result.returncode == 0:
+            lines = queue.Queue()
+
+            def _reader():
+                for raw in proc.stdout:
+                    lines.put(raw)
+                lines.put(None)
+
+            threading.Thread(target=_reader, daemon=True).start()
+            tail = []
+            finished_reading = False
+            cancelled = False
+            while True:
+                try:
+                    raw = lines.get(timeout=0.3)
+                    if raw is None:
+                        finished_reading = True
+                    elif raw.strip():
+                        tail.append(raw.strip())
+                        self.emit_log(raw.strip())
+                except queue.Empty:
+                    pass
+                if self._cancelled and not cancelled:
+                    cancelled = True
+                    self.emit_log("Cancel requested - stopping HEC-RAS...")
+                    self._stop_process(proc)
+                if finished_reading and proc.poll() is not None:
+                    break
+                if cancelled and proc.poll() is not None:
+                    break
+            if cancelled:
+                self.emit_log("Run cancelled. HEC-RAS was stopped.")
+                return False
+            code = proc.wait()
+            if code == 0:
                 self.emit_log("RAS Executable finished successfully.")
                 return True
-            else:
-                for line in (result.stderr or "").splitlines():
-                    if line.strip():
-                        self.emit_log(line.strip())
-                self.emit_log(f"RAS Executable exited with code {result.returncode}")
-                return False
+            self.emit_log(f"RAS Executable exited with code {code}")
+            return False
         except Exception as e:
             self.emit_log(f"RAS Executable error: {e}")
             return False
+
+    @staticmethod
+    def _stop_process(proc):
+        """Stop Ras.exe and the compute programs it started."""
+        import subprocess  # nosec B404
+        try:
+            if os.name == "nt":
+                subprocess.run(  # nosec B603 B607
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    shell=False, capture_output=True, timeout=20)
+            else:
+                proc.terminate()
+        except (OSError, subprocess.SubprocessError):
+            _LOG.debug("taskkill failed", exc_info=True)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
     # ── Engine 3: RAS Controller (COM) ───────────────────────────────────────
     def _run_via_controller(self, run_prj):
@@ -306,7 +371,9 @@ class PlanRunner(QThread):
                 except Exception:
                     _LOG.debug("Ignored error", exc_info=True)
         if not progid:
-            self.emit_log("ERROR: No RAS Controller COM object found.")
+            self.emit_log(
+                "ERROR: No RAS Controller COM object found. HEC-RAS 7 does not provide it; "
+                "choose the RAS Executable engine (or RAS Commander).")
             return False
 
         self.emit_log(f"RAS Controller connected via: {progid}")
@@ -440,6 +507,9 @@ class MultiPlanRunManager(QObject):
             os.makedirs(self.run_dir, exist_ok=True)
         self._results = []
 
+        if self.use_ras_commander and not psutil_available():
+            self.log_line.emit("all", PSUTIL_HELP)
+            self.use_ras_commander = False
         # If using RAS Commander parallel — let RC handle it natively
         if self.use_ras_commander and self.parallel and len(self.plans) > 1:
             self._run_rc_parallel()
