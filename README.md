@@ -24,7 +24,7 @@ Browse projects, edit plans, run simulations, load flood results, extract flow h
 | 1 | **Project + Settings** | Load `.prj` projects, auto-detect result HDFs, auto-sync QGIS CRS to model CRS |
 | 2 | **Export** | Choose plans, results, geometry, flow files, RAS Mapper project and data folders, and save them as one ZIP (like HEC-RAS *Archive project*); the exported `.prj` lists only what was exported |
 | 3 | **Plan Editor** | Edit raw `.pXX` plan files; configure HDF5 output variables via a checklist mirroring HEC-RAS's *Output Control Options → HDF5 Write Parameters* dialog |
-| 4 | **Run Manager** | Sequential or parallel runs via RAS Commander or direct `Ras.exe`; per-plan core-count control |
+| 4 | **Run Manager** | Sequential or parallel runs via RAS Commander; per-plan core-count control |
 | 5 | **Result Viewer** | Load Depth, WSE, Velocity, or Bed Level as point or cell-mesh QGIS layers; load terrain from `.rasmap`; launch RAS Mapper |
 | 6 | **Animate** | Step through all timesteps live on the QGIS canvas with colour-ramped cell-mesh layer |
 | 7 | **Postprocess** | Time series (section or point: flow, velocity, depth, WSE with mean/max) and longitudinal profile (terrain, max WSE, max depth, max flow); save PNG/CSV |
@@ -187,7 +187,7 @@ The plugin also clears its cached modules on every load to prevent this automati
 | Animation | ✅ | ✅ |
 | Flow Hydrograph — Priority 1 (Face Flow) | If enabled in Output Options | If enabled in Output Options |
 | Flow Hydrograph — Priority 2 (V×A table) | ✅ | ✅ |
-| Plan runner via Ras.exe | ✅ | ✅ |
+| Plan runner via RAS Commander | ✅ | ✅ |
 | Plan runner via RAS Commander | ✅ | ✅ |
 
 ---
@@ -208,9 +208,9 @@ The QCT suite targets civil engineering and surveying workflows in New Zealand:
 |---------|-----|
 | *"h5py not available"* | Install h5py with OSGeo4W Setup (Advanced Install → h5py) for the QGIS version you run, then restart QGIS |
 | *"DLL load failed"* on h5py | A pip-installed h5py conflicts with QGIS — `pip uninstall h5py`, then install via OSGeo4W Setup |
-| Run fails exit code 1 | RAS Executable path wrong — use Auto-find or paste full path to 64-bit `Ras.exe` |
+| Run fails exit code 1 | HEC-RAS path wrong — use Auto-find or paste full path to 64-bit `Ras.exe` |
 | Blank / empty result layer | Lower dry threshold or untick *Remove dry cells* |
-| COM bitness error | Expected — use **RAS Executable** engine instead of RAS Controller |
+| COM bitness error | Expected — use the **RAS Commander** engine instead of RAS Controller |
 | Cross-section bbox mismatch | CRS mismatch — plugin auto-syncs project CRS on load; check Log tab for coordinate-magnitude hints |
 | Flow hydrograph shows only Priority 3 | Enable `Face Flow`, `Face Area`, and `Face Water Surface` in Plan Editor → HDF5 Output Variables, then re-run the plan |
 | Terrain loads as blank | `.vrt` sibling not found next to `Terrain.hdf` — open RAS Mapper once to regenerate it, or load source GeoTIFF manually |
@@ -233,7 +233,7 @@ qct_hecras/
 ├── core/qct_suite.py      # QCivilTools tool list, install and update
 ├── plan_hdf_raster.py     # HDF → QGIS layer conversion (point, cell mesh, raster)
 ├── hecras_reader.py       # .prj / .pXX parser
-├── hecras_runner.py       # Plan execution (RAS Commander / Ras.exe)
+├── hecras_runner.py       # Plan execution (RAS Commander / RAS Controller)
 ├── rasmap_reader.py       # .rasmap XML parser (stored maps, terrains)
 ├── postprocessing_reader.py # Post-processing HDF reader
 ├── ras_hdf_reader.py      # Low-level HDF5 utilities

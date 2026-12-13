@@ -11,8 +11,9 @@ All notable changes to QCT HEC-RAS Manager.
 - Standard QCivilTools logo icon (RAS). Licence changed to GPL-3.0-or-later.
 - Run Manager: no plan is ticked when a project opens, so nothing runs without a deliberate choice.
 - Opening another project clears everything from the previous one: export file name, plan lists, plots, locations, plan editor and result lists.
-- Run Manager: **Cancel** now stops a running Ras.exe (and the compute programs it started) and removes the temporary run folder; before, it only logged "Cancellation requested" while HEC-RAS kept running. The run log now fills live while Ras.exe runs.
-- Run Manager: RAS Commander needs the `psutil` package, which its basic install leaves out, so every plan failed with an "OptionalDependencyError". The plugin now checks for it, tells you to run `pip install psutil` in the OSGeo4W Shell of your QGIS version, and meanwhile runs with RAS Executable instead. **Test engines** reports psutil too. The RAS Controller (COM) error now says HEC-RAS 7 has no COM controller and suggests RAS Executable.
+- Export: the exported RAS Mapper project (`.rasmap`) now lists only the plan results and geometries that were exported. Before, it was copied unchanged, so RAS Mapper still showed the plans you had not chosen.
+- Run Manager: the **RAS Executable engine is removed**. It started `Ras.exe` directly, which opened an empty HEC-RAS window (error 380 or no progress) and could not run plans in parallel. Plans now run with **RAS Commander** (default, supports parallel runs) or the older RAS Controller (COM, HEC-RAS 6 and older).
+- Run Manager: RAS Commander needs the `psutil` package, which its basic install leaves out, so every plan failed with an "OptionalDependencyError". The plugin now checks for it and, when it is missing, tells you to run `pip install psutil` in the OSGeo4W Shell of your QGIS version and runs nothing. **Test engines** reports psutil too. The RAS Controller (COM) error says HEC-RAS 7 has no COM controller.
 - The Test button (now **Test engines**) checks Ras.exe, RAS Commander and the RAS Controller separately; before, it only tested the older RAS Controller (COM) and reported "No RAS Controller" even when RAS Commander was installed.
 
 ## 1.1.0

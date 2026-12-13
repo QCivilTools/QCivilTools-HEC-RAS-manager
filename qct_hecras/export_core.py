@@ -10,6 +10,7 @@ exported project opens in HEC-RAS without "file not found" entries.
 """
 import os
 import re
+import xml.etree.ElementTree as ET  # nosec B405 - reads the user's own project file
 import zipfile
 from datetime import datetime
 
@@ -177,6 +178,37 @@ def rewrite_prj(prj_path, keep_plans, keep_geoms, keep_flows):
     return "\n".join(out) + "\n"
 
 
+_PLAN_HDF = re.compile(r"\.(p\d{2})\.hdf\s*$", re.I)
+_GEOM_HDF = re.compile(r"\.(g\d{2})(?:\.hdf)?\s*$", re.I)
+
+
+def rewrite_rasmap(rasmap_path, keep_results, keep_geoms):
+    """Return the .rasmap text without layers of plans / geometries not exported.
+
+    RAS Mapper lists every plan result and geometry in the .rasmap. Layers whose
+    file is not in the export (results .pNN.hdf, geometry .gNN) are removed,
+    with everything below them, so they do not show in RAS Mapper.
+    """
+    tree = ET.parse(rasmap_path)  # nosec B314 - the user's own project file
+    root = tree.getroot()
+    parents = {child: parent for parent in root.iter() for child in parent}
+    drop = []
+    for el in root.iter("Layer"):
+        name = el.get("Filename") or ""
+        m = _PLAN_HDF.search(name)
+        if m and m.group(1).lower() not in keep_results:
+            drop.append(el)
+            continue
+        m = _GEOM_HDF.search(name)
+        if m and m.group(1).lower() not in keep_geoms:
+            drop.append(el)
+    for el in drop:
+        parent = parents.get(el)
+        if parent is not None:
+            parent.remove(el)
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+
+
 def build_entries(scan, selection):
     """List the files to write: [(absolute path, path inside the ZIP folder)].
 
@@ -280,11 +312,20 @@ def write_zip(zip_path, scan, selection, version="",
             done += 1
             if progress:
                 progress(done, total, prj_name)
+            keep_results = {p.lower() for p in selection.get("results", [])}
+            keep_geoms = {g.lower() for g in selection.get("geoms", [])}
             for path, rel in entries:
                 if cancelled and cancelled():
                     raise ExportError("Export cancelled.")
                 try:
-                    zf.write(path, top + "/" + rel.replace(os.sep, "/"))
+                    arc = top + "/" + rel.replace(os.sep, "/")
+                    if path.lower().endswith(".rasmap"):
+                        try:
+                            zf.writestr(arc, rewrite_rasmap(path, keep_results, keep_geoms))
+                        except (ET.ParseError, OSError):
+                            zf.write(path, arc)   # unreadable: keep the original
+                    else:
+                        zf.write(path, arc)
                 except OSError as exc:
                     skipped.append(f"{rel}: {exc}")
                 done += 1

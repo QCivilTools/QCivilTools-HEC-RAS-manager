@@ -685,7 +685,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         sl.setSpacing(5)
 
         exe_row = QHBoxLayout()
-        exe_row.addWidget(QLabel("RAS Executable:"))
+        exe_row.addWidget(QLabel("HEC-RAS Ras.exe:"))
         self.txt_ras_exe = QLineEdit()
         self.txt_ras_exe.setPlaceholderText(
             r"C:\Program Files (x86)\HEC\HEC-RAS\7.0\Ras.exe")
@@ -966,24 +966,19 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self.rb_rc.setChecked(True)   # DEFAULT — parallel support, required package
         self.rb_rc.setToolTip(
             "Requires RAS Commander package. Supports parallel runs and core-count control.")
-        self.rb_exe = QPushButton("RAS Executable")
-        self.rb_exe.setCheckable(True)
-        self.rb_exe.setToolTip("Launches Ras.exe directly. No extra packages needed.")
         self.rb_ctrl = QPushButton("RAS Controller (COM)")
         self.rb_ctrl.setCheckable(True)
         self.rb_ctrl.setToolTip(
             "Not recommended — COM is incompatible with 64-bit QGIS Python (bitness mismatch).")
 
         def _set_engine(active):
-            for b in [self.rb_rc, self.rb_exe, self.rb_ctrl]:
+            for b in [self.rb_rc, self.rb_ctrl]:
                 b.setChecked(False)
             active.setChecked(True)
         self.rb_rc.clicked.connect(lambda: _set_engine(self.rb_rc))
-        self.rb_exe.clicked.connect(lambda: _set_engine(self.rb_exe))
         self.rb_ctrl.clicked.connect(lambda: _set_engine(self.rb_ctrl))
         eng_row = QHBoxLayout()
         eng_row.addWidget(self.rb_rc)
-        eng_row.addWidget(self.rb_exe)
         eng_row.addWidget(self.rb_ctrl)
         eng_row.addStretch()
         ol.addLayout(eng_row, 2, 1)
@@ -4567,8 +4562,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
           ⚠ <b>RAS Commander</b> is required for parallel runs. Install via
           OSGeo4W Shell: <code>pip install ras-commander</code>. On first use it may show a
           "Verifying SciChart" folder dialog — select any writable folder and click OK.
-          The RAS Executable engine works without RAS Commander.
-        </div>
+          </div>
 
         <h3>📦 Installation</h3>
         <div class="step">
@@ -4604,11 +4598,11 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
               you are running, then restart QGIS.
               "DLL load failed" = a pip-installed copy conflicts: <code>pip uninstall h5py</code> first.</td></tr>
           <tr><td>Run fails exit code 1</td>
-              <td>RAS Executable path wrong — use Auto-find or paste full path to 64-bit <code>Ras.exe</code>.</td></tr>
+              <td>HEC-RAS path wrong — use Auto-find or paste full path to 64-bit <code>Ras.exe</code>.</td></tr>
           <tr><td>Blank / empty layer</td>
               <td>Lower dry threshold or untick <i>Remove dry cells</i>.</td></tr>
           <tr><td>COM bitness error</td>
-              <td>Expected — use <b>RAS Executable</b> engine instead.</td></tr>
+              <td>Expected — use the <b>RAS Commander</b> engine instead.</td></tr>
           <tr><td>Cross-section bbox mismatch</td>
               <td>CRS mismatch — plugin auto-syncs project CRS on load; check the Log tab for details.</td></tr>
           <tr><td>Stale results after reinstall</td>
@@ -4703,17 +4697,13 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
           this is a one-time DLL licence check. Select any writable folder (e.g. Desktop) and click OK.
           It will not appear again after the DLL path is cached.
         </div>
-        <div class="ok">
-          ✅ <b>RAS Executable</b> — launches <code>Ras.exe</code> directly. No extra packages.
-          Sequential only (parallel not supported without RAS Commander).
-        </div>
         <div class="err">
           ✖ <b>RAS Controller (COM)</b> — incompatible with 64-bit QGIS Python
           due to bitness mismatch with 32-bit HEC-RAS COM server. Do not use.
         </div>
         <h3>Settings (Project tab)</h3>
         <ul>
-          <li>Set <b>RAS Executable</b> path to your <code>Ras.exe</code></li>
+          <li>Set the HEC-RAS <b>Ras.exe</b> path (RAS Commander uses it)</li>
           <li>Use <b>Auto-find</b> to scan common HEC-RAS install locations</li>
           <li>Settings are saved to QGIS QSettings and restored on next launch</li>
         </ul>
@@ -5834,19 +5824,14 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             return
 
         parallel = self.rb_parallel.isChecked()
-        use_ras_commander = self.rb_rc.isChecked()
         use_controller = self.rb_ctrl.isChecked()
+        use_ras_commander = not use_controller
         max_workers = self.spn_workers.value()
         num_cores = self.spn_cores.value()
         prj_path = self._project_data["prj_path"]
         ras_exe = self.txt_ras_exe.text().strip()
         progid = self.txt_ras_progid.text().strip()
-        if use_ras_commander:
-            engine_str = "RAS Commander"
-        elif use_controller:
-            engine_str = "RAS Controller"
-        else:
-            engine_str = "RAS Executable"
+        engine_str = "RAS Controller" if use_controller else "RAS Commander"
         mode_str = "Parallel" if parallel else "Sequential"
 
         self.run_log.clear()
@@ -5961,16 +5946,16 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             self.txt_ras_exe.setText(p)
 
     def _test_controller(self):
-        """Check the three ways of running plans and say which are available."""
+        """Check the two ways of running plans and say which are available."""
         import importlib
         lines = []
         exe = self.txt_ras_exe.text().strip()
         if exe and os.path.isfile(exe):
-            lines.append(f"✅ RAS Executable: found\n    {exe}")
+            lines.append(f"✅ HEC-RAS Ras.exe: found\n    {exe}")
         elif exe:
-            lines.append(f"❌ RAS Executable: file not found\n    {exe}")
+            lines.append(f"❌ HEC-RAS Ras.exe: file not found\n    {exe}")
         else:
-            lines.append("❌ RAS Executable: no path set (use Browse)")
+            lines.append("❌ HEC-RAS Ras.exe: no path set (use Browse)")
         try:
             from .hecras_runner import _setup_rc_path
             found = _setup_rc_path()
@@ -5985,7 +5970,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
                 lines.append(
                     "❌ psutil: missing. RAS Commander cannot run plans without it.\n"
                     "    In the OSGeo4W Shell of this QGIS version run:  pip install psutil\n"
-                    "    then restart QGIS. Until then runs use RAS Executable.")
+                    "    then restart QGIS. Until then plans cannot be run.")
         else:
             lines.append(
                 "❌ RAS Commander: not found by this QGIS.\n"
@@ -6012,7 +5997,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         mark = "✅" if controller.startswith("connected") else "➖"
         lines.append(f"{mark} RAS Controller (COM, older method): {controller}\n"
                      "    Only needed if you choose the RAS Controller engine;\n"
-                     "    RAS Commander and RAS Executable do not use it.")
+                     "    RAS Commander does not use it.")
         text = "\n\n".join(lines)
         self.append_log("Engine check:\n" + text, "INFO")
         QMessageBox.information(self, "Run engines", text)
