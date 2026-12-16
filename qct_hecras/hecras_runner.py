@@ -18,6 +18,10 @@ from qgis.PyQt.QtCore import QObject, pyqtSignal, QThread
 
 _LOG = logging.getLogger(__name__)
 
+COM_VERSIONS = (
+    "701", "700", "70", "66", "65", "641", "631", "630", "60",
+    "541", "535", "507", "506", "503", "500", "41")
+
 # Ensure bundled ras_commander is importable
 # Try qct_hecras bundle first, then qct_ras_results bundle
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +44,26 @@ def _init_rc(prj_folder, ras_exe, ras_obj):
         if "suppress_logging" in sig.parameters:
             kwargs["suppress_logging"] = True
     init_ras_project(prj_folder, ras_exe, **kwargs)
+
+
+def apply_ras_exe(ras_obj, ras_exe, log):
+    """Make RAS Commander start the Ras.exe set in Settings.
+
+    RAS Commander can fall back to a bare "Ras.exe" that Windows cannot find, so
+    the run ends in a fraction of a second with no message. The full path from
+    Settings is set on the project object and written to the log.
+    """
+    if ras_exe and os.path.isfile(ras_exe):
+        full = os.path.normpath(ras_exe)
+        try:
+            ras_obj.ras_exe_path = full
+        except (AttributeError, TypeError):
+            log("Could not set Ras.exe on RAS Commander.")
+        log(f"Ras.exe used: {getattr(ras_obj, 'ras_exe_path', full)}")
+        return True
+    log("ERROR: the HEC-RAS Ras.exe path is not set or the file was not found: "
+        f"{ras_exe or '(blank)'}. Set it in Project + Settings (Browse or Auto-find).")
+    return False
 
 
 def psutil_available():
@@ -101,6 +125,20 @@ _RC_AVAILABLE = _setup_rc_path()
 
 
 # ── Single plan runner ─────────────────────────────────────────────────────────
+class _RunLogHandler(logging.Handler):
+    """Copies RAS Commander's own log messages into the Run log."""
+
+    def __init__(self, emit):
+        super().__init__(logging.INFO)
+        self._emit = emit
+
+    def emit(self, record):
+        try:
+            self._emit("RAS Commander log: " + record.getMessage())
+        except Exception:
+            _LOG.debug("log handler failed", exc_info=True)
+
+
 class PlanRunner(QThread):
     """
     Runs one HEC-RAS plan in a temporary folder, then moves results back.
@@ -230,8 +268,10 @@ class PlanRunner(QThread):
             ras_obj = RasPrj()
             _init_rc(prj_folder, ras_exe, ras_obj)
         except Exception as e:
-            self.emit_log(f"RAS Commander init failed: {e} — falling back.")
+            self.emit_log(f"RAS Commander init failed: {e}")
             return None
+        if not apply_ras_exe(ras_obj, self.ras_exe, self.emit_log):
+            return False
 
         self.emit_log(f"RAS Commander: compute_plan({plan_num})...")
 
@@ -252,16 +292,126 @@ class PlanRunner(QThread):
             # dialog_watchdog=True handles any other popups via RC's watchdog
             if "dialog_watchdog" in _sig.parameters:
                 _kw["dialog_watchdog"] = True
-            result = RasCmdr.compute_plan(plan_num, **_kw)
+            rc_log = logging.getLogger("ras_commander")
+            handler = _RunLogHandler(self.emit_log)
+            old_level = rc_log.level
+            rc_log.addHandler(handler)
+            if old_level == logging.NOTSET or old_level > logging.INFO:
+                rc_log.setLevel(logging.INFO)
+            stop_watch = threading.Event()
+            watcher = threading.Thread(
+                target=self._watch_run, args=(prj_folder, sid, stop_watch), daemon=True)
+            watcher.start()
+            try:
+                result = RasCmdr.compute_plan(plan_num, **_kw)
+            finally:
+                stop_watch.set()
+                rc_log.removeHandler(handler)
+                rc_log.setLevel(old_level)
+            if self._cancelled:
+                self.emit_log("Run cancelled. HEC-RAS was stopped.")
+                return False
             # ComputeResult is truthy on success
             success = bool(result)
             self.emit_log(f"RAS Commander: {'success' if success else 'failed'}.")
+            if not success:
+                for line in self._failure_details(prj_folder, sid, result):
+                    self.emit_log(line)
             return success
         except Exception as e:
             self.emit_log(f"RAS Commander compute_plan error: {e}")
             import traceback
             self.emit_log(traceback.format_exc())
             return False
+
+    @staticmethod
+    def _failure_details(prj_folder, sid, result):
+        """Why a plan failed: what RAS Commander returned and HEC-RAS's own message files."""
+        out = [f"RAS Commander returned: {result!r} ({type(result).__name__})"]
+        for attr in ("message", "error", "errors", "messages", "return_code", "returncode", "status"):
+            val = getattr(result, attr, None)
+            if val not in (None, "", [], ()):
+                out.append(f"RAS Commander {attr}: {val}")
+        tag = "." + sid.lower() + "."
+        try:
+            for name in sorted(os.listdir(prj_folder)):
+                low = name.lower()
+                if tag in low and (low.endswith("data_errors.txt") or low.endswith("computemsgs.txt")):
+                    with open(os.path.join(prj_folder, name), "r", errors="replace") as handle:
+                        rows = [x.rstrip() for x in handle.read().splitlines() if x.strip()]
+                    out.append(f"--- {name} (last lines) ---")
+                    out.extend(rows[-12:])
+        except OSError:
+            _LOG.debug("could not read message files", exc_info=True)
+        if len(out) == 1:
+            out.append("No reason was returned and no HEC-RAS message file was found for this plan. "
+                       "See the RAS Commander lines above.")
+        return out
+
+    def _watch_run(self, prj_folder, sid, stop):
+        """While RAS Commander blocks: log progress every 30 s and handle Cancel."""
+        t0 = time.time()
+        killed = False
+        while not stop.wait(5):
+            if self._cancelled and not killed:
+                killed = True
+                self.emit_log("Cancel requested - stopping HEC-RAS...")
+                self._kill_ras(prj_folder)
+            elapsed = time.time() - t0
+            if int(elapsed) % 30 < 5 and not killed:
+                self.emit_log(self._heartbeat(prj_folder, sid, elapsed))
+
+    @staticmethod
+    def _heartbeat(prj_folder, sid, elapsed):
+        """One progress line: time, newest file of this plan, last compute message."""
+        msg = f"Still running - {int(elapsed // 60)}:{int(elapsed % 60):02d}"
+        try:
+            tag = "." + sid.lower()
+            newest, newest_t, msgs = None, 0.0, None
+            for name in os.listdir(prj_folder):
+                low = name.lower()
+                if tag + "." not in low and not low.endswith(tag):
+                    continue
+                fp = os.path.join(prj_folder, name)
+                mt = os.path.getmtime(fp)
+                if mt > newest_t:
+                    newest, newest_t = fp, mt
+                if low.endswith("computemsgs.txt"):
+                    msgs = fp
+            if newest:
+                msg += (f"; last file activity {int(time.time() - newest_t)} s ago "
+                        f"({os.path.basename(newest)})")
+            if msgs:
+                with open(msgs, "r", errors="replace") as handle:
+                    rows = [x.strip() for x in handle.read().splitlines() if x.strip()]
+                if rows:
+                    msg += f"; compute: {rows[-1][:120]}"
+        except OSError:
+            _LOG.debug("heartbeat failed", exc_info=True)
+        return msg
+
+    def _kill_ras(self, prj_folder):
+        """Stop the Ras.exe that is running this project, and what it started."""
+        try:
+            import psutil
+        except ImportError:
+            self.emit_log("Cannot stop HEC-RAS without psutil.")
+            return
+        key = os.path.normcase(os.path.normpath(prj_folder))
+        found = 0
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            try:
+                name = (proc.info["name"] or "").lower()
+                cmd = " ".join(proc.info["cmdline"] or [])
+                if name.startswith("ras") and key in os.path.normcase(os.path.normpath(cmd)):
+                    for child in proc.children(recursive=True):
+                        child.kill()
+                    proc.kill()
+                    found += 1
+            except (psutil.Error, OSError):
+                _LOG.debug("Could not stop a process", exc_info=True)
+        if not found:
+            self.emit_log("No running HEC-RAS process was found for this project.")
 
     # ── RAS Controller (COM) ───────────────────────────────────────
     def _run_via_controller(self, run_prj):
@@ -273,7 +423,7 @@ class PlanRunner(QThread):
 
         progid = self.progid_override
         if not progid:
-            for ver in ["701", "700", "660", "650", "631", "630", "541", "535", "500"]:
+            for ver in COM_VERSIONS:
                 try:
                     win32com.client.Dispatch(f"RAS{ver}.HECRASController")
                     progid = f"RAS{ver}.HECRASController"
@@ -282,8 +432,8 @@ class PlanRunner(QThread):
                     _LOG.debug("Ignored error", exc_info=True)
         if not progid:
             self.emit_log(
-                "ERROR: No RAS Controller COM object found. HEC-RAS 7 does not provide it; "
-                "choose the RAS Commander engine.")
+                "ERROR: No RAS Controller COM object found for this HEC-RAS install. "
+                "Choose the RAS Commander engine, or set the ProgID in Settings.")
             return False
 
         self.emit_log(f"RAS Controller connected via: {progid}")
@@ -466,6 +616,10 @@ class MultiPlanRunManager(QObject):
                     prj_folder = os.path.dirname(self.prj_path)
                     ras_obj = RasPrj()
                     _init_rc(prj_folder, self.ras_exe or "Ras.exe", ras_obj)
+                    if not apply_ras_exe(ras_obj, self.ras_exe, lambda m: self.log_fn("all", m)):
+                        self.done.emit([(p.get("title") or p["short_id"], False, 0.0)
+                                        for p in self.plans])
+                        return
                     plan_nums = []
                     for p in self.plans:
                         sid = p["short_id"]

@@ -2,6 +2,19 @@
 
 All notable changes to QCT HEC-RAS Manager.
 
+## 1.1.2 (test version)
+- Run Manager: the plan table has a **Short Identifier** column (the name RAS Mapper shows for results). The old "Short ID" column, which is the file ID such as p48, is now called **File ID**.
+- Plan Editor: **Save as new plan** now asks for a new Plan Title and a Short Identifier. Before, the copy kept the same Plan Title and its Short Identifier was overwritten with the file ID (for example p49), so two plans had the same name here and a different name in RAS Mapper.
+- Result Viewer, Postprocess and Animate: the plan lists show the Short Identifier after the title (`Title  [p48]  · Short Identifier`) when it differs, because RAS Mapper lists results by Short Identifier.
+- Result Viewer: the terrain is now chosen for the selected plan. The plugin reads the terrain name from the plan's result file and matches it to the RAS Mapper terrains; the label says which plan it is for. Before, it always loaded the first terrain in the .rasmap, whichever plan was selected. If the plan's terrain is not in the .rasmap, the plugin says so and falls back to the first one.
+- Run Manager: RAS Commander is told to start the `Ras.exe` set in Project + Settings, and the Run log shows the path used ("Ras.exe used: ..."). A run with no valid path stops with a clear message. Before, RAS Commander could run a bare `Ras.exe` that Windows did not find, so the plan failed in 0.04 s with an empty error.
+- Run Manager: RAS Commander's own log messages are copied into the Run log (lines starting "RAS Commander log:"), and the failure shows what RAS Commander returned. A plan that failed in two seconds used to give no reason.
+- Fix: the **Variable** list in Result Viewer and Animate was empty after a project was opened or reloaded (for example after a run finished), so nothing could be loaded. The list of variables is now kept.
+- Run Manager: when a plan fails, the Run log shows why: what RAS Commander returned and the last lines of the plan's `data_errors.txt` / `computeMsgs.txt`. Before, it only said "failed".
+- Run Manager: while RAS Commander runs, the log shows a progress line every 30 seconds (time, last file activity, last compute message), and **Cancel** now stops the `Ras.exe` of the project and the compute programs it started (needs psutil). Before, Cancel did nothing during a RAS Commander run.
+- RAS Controller (COM): more ProgID names are tried (RAS65, RAS66, RAS641 ...), and the error no longer claims HEC-RAS 7 has no COM controller.
+- Fix: after a run finished (or a project was reloaded) the plugin raised `TypeError: QgsMapCanvas.unsetMapTool(): argument 1 has unexpected type '_CrossSectionPickTool'`, so results were not refreshed in the viewer. The pick tool is now stopped through its own method.
+
 ## 1.1.1 (test version)
 - New **Export** tab after Project: choose plans, results, geometry, flow files, RAS Mapper project and data folders and save them as one ZIP; the exported `.prj` lists only what was exported.
 - New **About** tab: QCivilTools introduction and list of tools with Install / Update (asks first, GitHub over HTTPS only, backup kept).

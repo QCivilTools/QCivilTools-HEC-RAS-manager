@@ -177,3 +177,53 @@ def find_terrains(rasmap_path):
             })
 
     return terrains
+
+
+def _text(value):
+    """HDF attribute value (bytes, numpy bytes or str) as plain text."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+        if isinstance(value, list) and value:
+            value = value[0]
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value).decode("utf-8", "replace")
+    return str(value)
+
+
+def plan_terrain_ref(h5py, hdf_path):
+    """Terrain a plan was run with, read from its result HDF (geometry attributes).
+
+    Returns {"filename": str, "layername": str} (either may be empty), or None.
+    """
+    try:
+        with h5py.File(hdf_path, "r") as f:
+            found = {}
+            for grp in ("Geometry", ""):
+                node = f[grp] if grp else f
+                for key, val in node.attrs.items():
+                    low = key.lower()
+                    if "terrain" in low and "filename" in low and "filename" not in found:
+                        found["filename"] = _text(val)
+                    elif "terrain" in low and "layername" in low and "layername" not in found:
+                        found["layername"] = _text(val)
+    except (OSError, KeyError, ValueError):
+        return None
+    if not found:
+        return None
+    return {"filename": found.get("filename", ""), "layername": found.get("layername", "")}
+
+
+def terrain_modification_items(h5py, hdf_path, limit=6):
+    """Names inside a terrain .hdf that mention modifications (for the log)."""
+    names = []
+    try:
+        with h5py.File(hdf_path, "r") as f:
+            def visit(name, _obj):
+                if "modif" in name.lower() and len(names) < limit:
+                    names.append(name)
+            f.visititems(visit)
+    except (OSError, ValueError):
+        return []
+    return names

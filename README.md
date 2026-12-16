@@ -8,7 +8,7 @@
   [![HEC-RAS](https://img.shields.io/badge/HEC--RAS-6.x%20%2F%207.x-blue)](https://www.hec.usace.army.mil/software/hec-ras/)
   [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
   [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
-  [![Version](https://img.shields.io/badge/Version-1.1.1-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+  [![Version](https://img.shields.io/badge/Version-1.1.2-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 </div>
 
 ---
@@ -17,7 +17,7 @@ Browse projects, edit plans, run simulations, load flood results, extract flow h
 
 ## Features
 
-> **v1.1.1 (test version)** – new **Export** tab: save chosen plans, results, geometry, flow files and data as one ZIP. New **About** tab with the list of QCivilTools tools. Shared QCivilTools menu fix, Help panel tick box, Log levels and Copy, keep/remove layers on close. See [CHANGELOG.md](CHANGELOG.md).
+> **v1.1.2 (test version)** – new **Export** tab: save chosen plans, results, geometry, flow files and data as one ZIP. New **About** tab with the list of QCivilTools tools. Shared QCivilTools menu fix, Help panel tick box, Log levels and Copy, keep/remove layers on close. See [CHANGELOG.md](CHANGELOG.md).
 
 | Tab | Name | What it does |
 |-----|------|-------------|
@@ -137,7 +137,7 @@ NumPy and SciPy are bundled with QGIS and need no separate install.
 
 ### From ZIP (recommended)
 
-1. Download `QCT-HEC-RAS-Manager-1_1_1.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+1. Download `QCT-HEC-RAS-Manager-1_1_2.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 2. In QGIS: **Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP**
 3. Browse to the downloaded ZIP → **Install Plugin**
 4. The plugin appears under **QCivilTools ▸ HEC-RAS Manager** and as a 🌊 toolbar button

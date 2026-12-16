@@ -34,6 +34,10 @@ from .hecras_runner import MultiPlanRunManager
 
 _LOG = logging.getLogger(__name__)
 
+COM_VERSIONS = (
+    "701", "700", "70", "66", "65", "641", "631", "630", "60",
+    "541", "535", "507", "506", "503", "500", "41")
+
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -368,6 +372,18 @@ class _CrossSectionPickTool(object):
         self.log_fn("Cross-section drawing cancelled by user", "INFO")
         if self.on_cancel:
             self.on_cancel()
+
+    def stop(self):
+        """Drop the pick tool and its rubber band (window closing or project reloading)."""
+        try:
+            self.tool.canvasClicked.disconnect(self._on_click)
+        except (TypeError, RuntimeError):
+            _LOG.debug("Pick tool already disconnected", exc_info=True)
+        self._restore_tool()
+        try:
+            self.rb.reset()
+        except RuntimeError:
+            _LOG.debug("Rubber band already gone", exc_info=True)
 
     def _restore_tool(self):
         try:
@@ -908,15 +924,16 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         # ── Plan selection table ──────────────────────────────────────────────
         lay.addWidget(QLabel("Select plans to run:"))
         self.tbl_run_plans = QTableWidget()
-        self.tbl_run_plans.setColumnCount(5)
+        self.tbl_run_plans.setColumnCount(6)
         self.tbl_run_plans.setHorizontalHeaderLabels(
-            ["Run", "Plan Title", "Short ID", "Flow Type", "Status"])
+            ["Run", "Plan Title", "File ID", "Short Identifier", "Flow Type", "Status"])
         hh = self.tbl_run_plans.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_run_plans.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_run_plans.setAlternatingRowColors(True)
         self.tbl_run_plans.setMaximumHeight(180)
@@ -1037,6 +1054,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self.rv_plan_combo = QComboBox()
         self.rv_plan_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.rv_plan_combo.currentIndexChanged.connect(self._rv_on_plan_changed)
+        self.rv_plan_combo.currentIndexChanged.connect(self._rv_plan_terrain_changed)
         pl.addRow("Plan:", self.rv_plan_combo)
         self.rv_area_combo = QComboBox()
         self.rv_area_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -1327,6 +1345,11 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         if p:
             self.rv_rasmap_path.setText(p)
 
+    def _rv_plan_terrain_changed(self, _idx):
+        """The terrain belongs to the plan's geometry: pick it again for the new plan."""
+        if self.rv_rasmap_path.text().strip():
+            self._rv_scan_terrain()
+
     @_with_busy("Scanning terrain…")
     def _rv_scan_terrain(self):
         """Scan the .rasmap file for terrain layer entries.
@@ -1359,6 +1382,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
 
         # Substitute .hdf references with their .vrt sibling (GDAL-readable)
         for t in terrains:
+            t["hdf"] = t["path"] if t["path"].lower().endswith(".hdf") else ""
             if t["path"].lower().endswith(".hdf"):
                 vrt_path = os.path.splitext(t["path"])[0] + ".vrt"
                 if os.path.isfile(vrt_path):
@@ -1370,11 +1394,50 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
 
         valid = [t for t in terrains if t["exists"]]
         chosen = valid[0] if valid else terrains[0]
+        matched_plan = ""
+        plan = self.rv_plan_combo.itemData(self.rv_plan_combo.currentIndex()) \
+            if self.rv_plan_combo.count() else None
+        h5py = _get_h5py()
+        if plan and h5py and os.path.isfile(plan.get("hdf_path", "")):
+            try:
+                from .rasmap_reader import plan_terrain_ref
+            except ImportError:
+                from rasmap_reader import plan_terrain_ref
+            ref = plan_terrain_ref(h5py, plan["hdf_path"])
+            if ref:
+                want_name = os.path.basename(ref["layername"] or "").lower()
+                want_stem = os.path.splitext(os.path.basename(
+                    ref["filename"].replace("\\", "/")))[0].lower()
+                for t in terrains:
+                    stem = os.path.splitext(os.path.basename(t["path"]))[0].lower()
+                    if (want_name and t["name"].lower() == want_name) or (want_stem and stem == want_stem):
+                        chosen = t
+                        matched_plan = plan.get("short_id", "")
+                        break
+                else:
+                    self.append_log(
+                        f"Plan {plan.get('short_id', '')} uses terrain "
+                        f"'{ref['layername'] or ref['filename']}', which is not in the .rasmap "
+                        "Terrains list; showing the first terrain instead.", "WARNING")
+            else:
+                self.append_log("This plan's result file does not name its terrain; "
+                                "showing the first terrain in the .rasmap.", "INFO")
         self._rv_terrain_info = chosen
+        if matched_plan and chosen.get("hdf") and h5py:
+            try:
+                from .rasmap_reader import terrain_modification_items
+            except ImportError:
+                from rasmap_reader import terrain_modification_items
+            mods = terrain_modification_items(h5py, chosen["hdf"])
+            if mods:
+                self.append_log(
+                    "Terrain file lists modification items: " + ", ".join(mods)
+                    + ". Check the loaded raster against RAS Mapper.", "INFO")
 
         if chosen["exists"]:
             status = "✅"
-            self.rv_terrain_lbl.setText(f"{status} {chosen['name']}: {chosen['path']}")
+            tag = f" (for plan {matched_plan})" if matched_plan else " (first in .rasmap; plan terrain not identified)"
+            self.rv_terrain_lbl.setText(f"{status} {chosen['name']}{tag}: {chosen['path']}")
         elif chosen.get("_no_vrt"):
             status = "⚠"
             self.rv_terrain_lbl.setText(
@@ -1534,6 +1597,13 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         except Exception:
             return None, None, None, None, 0.003
 
+    @staticmethod
+    def _plan_short_tag(plan, title):
+        """' · <Short Identifier>' when it differs from the title: RAS Mapper lists
+        results by Short Identifier, so it is shown next to the title."""
+        short = (plan.get("short_plan_id") or "").strip()
+        return f"  · {short}" if short and short != (title or "").strip() else ""
+
     def _refresh_anim_plans(self):
         """Populate animate tab plan combo from current project."""
         self.anim_plan_combo.blockSignals(True)
@@ -1547,7 +1617,8 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         for p in d["plans"]:
             hdf = os.path.join(folder, f"{base}.{p['short_id']}.hdf")
             if os.path.isfile(hdf):
-                lbl = f"{p.get('title', '') or p['short_id']}  [{p['short_id']}]"
+                lbl = (f"{p.get('title', '') or p['short_id']}  [{p['short_id']}]"
+                       + self._plan_short_tag(p, p.get("title", "")))
                 self.anim_plan_combo.addItem(lbl, {
                     "plan_title": p.get("title", "") or p["short_id"],
                     "hdf_path": hdf})
@@ -5121,9 +5192,11 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self._pp_points = []
         self.fh_status.setText("")
         self._pp_refresh_locations()
-        for combo in (self.rv_plan_combo, self.rv_area_combo, self.rv_var_combo,
+        # The Variable lists (Result Viewer, Animate) are fixed choices filled once
+        # when the window is built, so they are not cleared here.
+        for combo in (self.rv_plan_combo, self.rv_area_combo,
                       self.rv_time_combo, self.pp_plan_combo, self.pp_area_combo,
-                      self.anim_plan_combo, self.anim_area_combo, self.anim_var_combo,
+                      self.anim_plan_combo, self.anim_area_combo,
                       self.pe_combo):
             combo.blockSignals(True)
             combo.clear()
@@ -5678,12 +5751,31 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
                 break
         new_path = os.path.join(folder, f"{base}.{new_id}")
 
-        # Update Plan Title and Short Identifier in the raw text
+        # A copy keeps the old name unless it is renamed: ask for a new Plan Title
+        # and Short Identifier so the plans can be told apart here and in RAS Mapper.
         text = self.pe_raw.toPlainText()
         import re
-        text = re.sub(r"(?m)^Short Identifier=.*$", f"Short Identifier={new_id}", text)
-        if not re.search(r"(?m)^Short Identifier=", text):
-            text = f"Short Identifier={new_id}\n" + text
+        m_t = re.search(r"(?m)^Plan Title=(.*)$", text)
+        m_s = re.search(r"(?m)^Short Identifier=(.*)$", text)
+        old_title = (m_t.group(1).strip() if m_t else "") or new_id
+        old_short = (m_s.group(1).strip() if m_s else "") or old_title
+        title, ok = QInputDialog.getText(
+            self, "Save as new plan", "Plan Title for the new plan:", text=f"{old_title} copy")
+        if not ok or not title.strip():
+            return
+        short, ok = QInputDialog.getText(
+            self, "Save as new plan",
+            "Short Identifier (shown in RAS Mapper results, max 24 characters):",
+            text=title.strip()[:24])
+        if not ok or not short.strip():
+            return
+        title, short = title.strip(), short.strip()[:24]
+        text = (re.sub(r"(?m)^Plan Title=.*$", lambda _m: f"Plan Title={title}", text)
+                if m_t else f"Plan Title={title}\n" + text)
+        text = (re.sub(r"(?m)^Short Identifier=.*$", lambda _m: f"Short Identifier={short}", text)
+                if m_s else f"Short Identifier={short}\n" + text)
+        self.append_log(f"New plan {new_id}: title '{title}', short identifier '{short}' "
+                        f"(copied from '{old_title}' / '{old_short}')", "INFO")
 
         try:
             with open(new_path, "w", encoding="utf-8") as f:
@@ -5799,8 +5891,9 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             self.tbl_run_plans.setItem(row, 0, chk)
             self.tbl_run_plans.setItem(row, 1, QTableWidgetItem(p.get("title", "") or p["short_id"]))
             self.tbl_run_plans.setItem(row, 2, QTableWidgetItem(p["short_id"]))
-            self.tbl_run_plans.setItem(row, 3, QTableWidgetItem(p.get("flow_type", "?")))
-            self.tbl_run_plans.setItem(row, 4, QTableWidgetItem("—"))
+            self.tbl_run_plans.setItem(row, 3, QTableWidgetItem(p.get("short_plan_id", "") or ""))
+            self.tbl_run_plans.setItem(row, 4, QTableWidgetItem(p.get("flow_type", "?")))
+            self.tbl_run_plans.setItem(row, 5, QTableWidgetItem("—"))
 
     def _select_all_plans(self):
         for r in range(self.tbl_run_plans.rowCount()):
@@ -5892,7 +5985,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self._reload_project()   # refresh results in viewer
 
     def _set_plan_status(self, row, text):
-        self.tbl_run_plans.setItem(row, 4, QTableWidgetItem(text))
+        self.tbl_run_plans.setItem(row, 5, QTableWidgetItem(text))
 
     # ══════════════════════════════════════════════════════════════════════════
     # Result Viewer logic
@@ -5918,7 +6011,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             hdf = os.path.join(folder, f"{base}.{sid}.hdf")
             if os.path.isfile(hdf):
                 sz = os.path.getsize(hdf) / (1024 * 1024)
-                lbl = f"{plan_title}  [{sid}]  ({sz:.0f} MB)"
+                lbl = f"{plan_title}  [{sid}]" + self._plan_short_tag(p, plan_title) + f"  ({sz:.0f} MB)"
                 plan_data = {
                     "plan_title": plan_title,
                     "short_id": sid,
@@ -5984,7 +6077,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             progid = self.txt_ras_progid.text().strip()
             candidates = ([progid] if progid else
                           [f"RAS{v}.HECRASController"
-                           for v in ["701", "700", "660", "650", "631", "630", "541", "535", "500"]])
+                           for v in COM_VERSIONS])
             for pid in candidates:
                 try:
                     win32com.client.Dispatch(pid)
@@ -6288,10 +6381,10 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
                 _LOG.debug("Run manager cancel ignored", exc_info=True)
         self._xp_cancel = True
         tool = getattr(self, "_fh_maptool", None)
-        if tool is not None and self.iface is not None:
+        if tool is not None:
             try:
-                self.iface.mapCanvas().unsetMapTool(tool)
-            except RuntimeError:
+                tool.stop()
+            except (AttributeError, RuntimeError, TypeError):
                 _LOG.debug("Map tool already gone", exc_info=True)
         self._fh_maptool = None
 
