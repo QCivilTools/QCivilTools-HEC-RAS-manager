@@ -2,6 +2,11 @@
 
 All notable changes to QCT HEC-RAS Manager.
 
+## 1.1.4 (test version)
+- New **Geometry Viewer** tab (view only, after Result Viewer; nothing in the project is changed). Choose a geometry (`gNN.hdf`) and a 2D flow area, tick what you want, and each item loads as its own layer: mesh cells (polygons with minimum elevation), cell centres, face points, 2D area perimeter, breaklines, boundary condition lines, refinement regions. No plan results needed.
+- New **Flow Data** tab (after Geometry Viewer): lists the unsteady (`.uNN`) and steady (`.fNN`) flow files; each boundary condition shows its type, location, number of points and range, with a data table, chart, settings and the full file text. **Copy to new flow file** makes a copy with the next free number and a title you choose, listed in the project; the original is not changed. View and copy only, no editing yet.
+- Fixed: double-clicking a result file in the Project tree jumped to the Run Manager tab (tab numbers had moved); it now opens the Result Viewer.
+
 ## 1.1.3 (test version)
 - Help, troubleshooting table and the engine button tip no longer say RAS Controller (COM) is incompatible with 64-bit QGIS; it works (tested on HEC-RAS 7.0.x).
 - Run (RAS Controller): the temporary project copy no longer includes the top-level `Backup` folder, other plans' result files (`.pNN.hdf`), old `.bco`/`.ic.o` files, logs and `data_errors`/`computeMsgs` files. In a real log the copy took about 4 minutes before HEC-RAS started.

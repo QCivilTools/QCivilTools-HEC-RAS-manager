@@ -30,6 +30,8 @@ from qgis.PyQt.QtGui import QTextCursor, QFont
 from .hecras_reader import parse_prj, find_project_file
 from .export_tab import ExportTabMixin
 from .about_tab import AboutTabMixin
+from .geometry_tab import GeometryTabMixin
+from .flow_tab import FlowTabMixin
 from .hecras_runner import MultiPlanRunManager
 
 _LOG = logging.getLogger(__name__)
@@ -438,7 +440,7 @@ class _LoggedLabel(QLabel):
             QTimer.singleShot(0, lambda: self._sink(plain, level))
 
 
-class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
+class HECRASDialog(ExportTabMixin, AboutTabMixin, GeometryTabMixin, FlowTabMixin, QDialog):
 
     def __init__(self, iface=None, parent=None):
         super().__init__(parent, Qt.WindowType.Window)
@@ -552,6 +554,8 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self._build_editor_tab()     # Plan Editor
         self._build_runner_tab()     # Run Manager
         self._build_results_tab()    # Result Viewer
+        self._build_geometry_viewer_tab()   # Geometry Viewer (view only)
+        self._build_flow_tab()       # Flow Data (view, copy)
         self._build_animate_tab()    # Animate
         self._build_postprocess_tab()  # Postprocess (Flow Hydrograph + graph)
         self._build_log_tab()        # Log
@@ -1036,6 +1040,17 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         lay.addLayout(ctrl_row)
 
         self.tabs.addTab(w, "Run Manager")
+
+    def _build_geometry_viewer_tab(self):
+        w = QScrollArea()
+        w.setWidgetResizable(True)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.addWidget(self._build_geometry_group())
+        lay.addStretch()
+        w.setWidget(inner)
+        self.tabs.addTab(w, "Geometry Viewer")
 
     # ══════════════════════════════════════════════════════════════════════════
     # TAB 4 — Result Viewer (Flood Raster)
@@ -1597,6 +1612,10 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
             return areas, stamps, n_cells, threshold, threshold
         except Exception:
             return None, None, None, None, 0.003
+
+    @_with_busy("Loading geometry…")
+    def _gv_load_busy(self):
+        self._gv_load()
 
     @staticmethod
     def _plan_short_tag(plan, title):
@@ -4858,6 +4877,49 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         </div>
     """
 
+    _HELP_GEOM = """
+        <h2>Geometry Viewer</h2>
+        <div class="step">
+          View only: nothing is changed in your project. Pick a geometry
+          (<code>gNN.hdf</code>), a 2D flow area (or all areas) and tick what to load.
+          Each item is its own layer: mesh cells (polygons with minimum elevation), cell
+          centres, face points, 2D area perimeter, breaklines, boundary condition lines and
+          refinement regions.
+        </div>
+        <div class="warn">
+          ⚠ Useful to check a geometry before running a plan. Water depth, WSE and
+          velocity need a plan result file (Result Viewer tab).
+        </div>
+    """
+
+    _HELP_FLOW = """
+        <h2>Flow Data</h2>
+        <div class="step">
+          Shows the flow files of the project: unsteady (<code>.uNN</code>) boundary
+          conditions with their hydrographs, rating curves and settings, and steady
+          (<code>.fNN</code>) flows per profile. Pick a row to see its numbers, a chart and
+          its settings. <b>File text</b> shows the whole file.
+        </div>
+        <div class="step">
+          <b>Copy to new flow file…</b> makes a copy with the next free number and a title you
+          choose, and lists it in the project. The original is not changed. Use it as the start
+          of a new flow file in HEC-RAS.
+        </div>
+        <div class="step">
+          <b>Editing values:</b> double-click a number in the <b>Data</b> tab (rating curves
+          also allow the first column), or multiply the selected item by a factor and click
+          <b>Apply</b>. Changed items are marked with <b>*</b>. <b>Save changes</b> writes only
+          those numbers into the file; a backup copy
+          (<code>.uNN.qct_backup_date-time</code>) is made first and the result is checked by
+          reading it back. <b>Revert</b> drops unsaved changes.
+        </div>
+        <div class="warn">
+          ⚠ Only values can be edited: the number of points, times, boundary types and other
+          settings stay as they are. Results of plans using the file are out of date until the
+          plans are run again. Close the project in HEC-RAS before saving.
+        </div>
+    """
+
     _HELP_TAB4 = """
         <h2>Animate</h2>
         <div class="step">
@@ -5110,7 +5172,7 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
     """
 
     _HELP_PAGES = [_HELP_TAB0, _HELP_EXPORT, _HELP_TAB1, _HELP_TAB2, _HELP_TAB3,
-                   _HELP_TAB4, _HELP_TAB5, _HELP_TAB6, _HELP_ABOUT]
+                   _HELP_GEOM, _HELP_FLOW, _HELP_TAB4, _HELP_TAB5, _HELP_TAB6, _HELP_ABOUT]
 
     def _build_help_panel(self):
         panel = QWidget()
@@ -5185,6 +5247,15 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self._anim_timer.stop()
         self._cancel_background()
         self._xp_cancel = False
+        self.gv_geom_combo.clear()
+        self.gv_area_combo.clear()
+        self.gv_info_lbl.setText("—")
+        self.gv_status.setText("")
+        self.gv_load_btn.setEnabled(False)
+        self.fd_combo.clear()
+        self._fd_clear()
+        self.fd_info.setText("—")
+        self.fd_copy_btn.setEnabled(False)
         self._pp_reset_chart_area()
         self._pp_last_stamps = self._pp_last_flow_arr = self._pp_last_col_names = None
         self._pp_last_plan_name = self._pp_last_xs_name = None
@@ -5400,7 +5471,10 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         if kind == "plan":
             self._show_plan_details(info)
         elif kind == "result_hdf":
-            self.tabs.setCurrentIndex(3)   # jump to Result Viewer
+            for _i in range(self.tabs.count()):     # jump to Result Viewer
+                if self.tabs.tabText(_i) == "Result Viewer":
+                    self.tabs.setCurrentIndex(_i)
+                    break
 
     def _show_plan_details(self, plan):
         d = self._project_data
@@ -5868,6 +5942,20 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         except Exception as e:
             self.append_log(f"Could not update .prj: {e}", "ERROR")
 
+    def _register_file_in_prj(self, prj_path, key, file_id):
+        """List a new file in the .prj, after the last '<key>=' line ('Unsteady File', 'Flow File'...)."""
+        with open(prj_path, "r", errors="replace") as f:
+            lines = f.readlines()
+        insert_at = len(lines)
+        for i, line_txt in enumerate(lines):
+            if line_txt.strip().startswith(key + "="):
+                insert_at = i + 1
+        if insert_at and not lines[insert_at - 1].endswith("\n"):
+            lines[insert_at - 1] += "\n"
+        lines.insert(insert_at, f"{key}={file_id}\n")
+        with open(prj_path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+
     def _unregister_plan_in_prj(self, prj_path, plan_id):
         try:
             with open(prj_path, "r", errors="replace") as f:
@@ -6030,6 +6118,8 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         if found:
             self._rv_on_plan_changed(0)
             self._pp_on_plan_changed(0)
+        self._gv_scan()
+        self._fd_scan()
         # Auto-find .rasmap
         self._rv_find_rasmap()
 

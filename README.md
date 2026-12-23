@@ -8,7 +8,7 @@
   [![HEC-RAS](https://img.shields.io/badge/HEC--RAS-6.x%20%2F%207.x-blue)](https://www.hec.usace.army.mil/software/hec-ras/)
   [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
   [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
-  [![Version](https://img.shields.io/badge/Version-1.1.3-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+  [![Version](https://img.shields.io/badge/Version-1.1.4-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 </div>
 
 ---
@@ -137,7 +137,7 @@ NumPy and SciPy are bundled with QGIS and need no separate install.
 
 ### From ZIP (recommended)
 
-1. Download `QCT-HEC-RAS-Manager-1_1_3.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+1. Download `QCT-HEC-RAS-Manager-1_1_4.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 2. In QGIS: **Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP**
 3. Browse to the downloaded ZIP → **Install Plugin**
 4. The plugin appears under **QCivilTools ▸ HEC-RAS Manager** and as a 🌊 toolbar button
