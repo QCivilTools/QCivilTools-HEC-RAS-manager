@@ -224,7 +224,7 @@ class ExportTabMixin:
             d.setRowCount(0)
             d.setRowCount(len(scan["folders"]))
             for r, (name, paths) in enumerate(sorted(scan["folders"].items())):
-                d.setItem(r, 0, self._xp_item("", True))
+                d.setItem(r, 0, self._xp_item("", name.lower() not in ("backup", "backups")))
                 d.setItem(r, 1, self._xp_item(name))
                 d.setItem(r, 2, self._xp_item(xc.format_size(xc.total_size(paths))))
             for r in range(t.rowCount()):

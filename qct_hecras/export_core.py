@@ -16,6 +16,7 @@ from datetime import datetime
 
 # <base>.<kind><NN><rest>   e.g. .p01  .p01.hdf  .g02.hdf  .u01  .x01  .c01
 _EXT = re.compile(r"^([a-z])(\d\d)(.*)$", re.IGNORECASE)
+_IC_O = re.compile(r"^ic\.o\d\d", re.IGNORECASE)
 _SKIP_SUFFIX = (".bak", ".tmp", ".temp", ".lock", ".~lock")
 _SKIP_NAMES = ("thumbs.db", ".ds_store", "desktop.ini")
 # "tmp.hdf" scratch files written by HEC-RAS next to the real ones
@@ -100,6 +101,9 @@ def scan_project(project, skip_backups=True):
         suffix = name[len(base) + 1:]
         if suffix.lower().startswith("rasmap"):
             out["rasmap"].append(path)
+            continue
+        if _IC_O.match(suffix):
+            out["other_ext"].append(path)       # .ic.oNN initial conditions output
             continue
         m = _EXT.match(suffix)
         if not m:

@@ -8,7 +8,7 @@
   [![HEC-RAS](https://img.shields.io/badge/HEC--RAS-6.x%20%2F%207.x-blue)](https://www.hec.usace.army.mil/software/hec-ras/)
   [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
   [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
-  [![Version](https://img.shields.io/badge/Version-1.1.2-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+  [![Version](https://img.shields.io/badge/Version-1.1.3-orange)](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 </div>
 
 ---
@@ -137,7 +137,7 @@ NumPy and SciPy are bundled with QGIS and need no separate install.
 
 ### From ZIP (recommended)
 
-1. Download `QCT-HEC-RAS-Manager-1_1_2.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
+1. Download `QCT-HEC-RAS-Manager-1_1_3.zip` from [Releases](https://github.com/QCivilTools/QCivilTools-HEC-RAS-manager/releases)
 2. In QGIS: **Plugins ▸ Manage and Install Plugins… ▸ Install from ZIP**
 3. Browse to the downloaded ZIP → **Install Plugin**
 4. The plugin appears under **QCivilTools ▸ HEC-RAS Manager** and as a 🌊 toolbar button
@@ -210,7 +210,7 @@ The QCT suite targets civil engineering and surveying workflows in New Zealand:
 | *"DLL load failed"* on h5py | A pip-installed h5py conflicts with QGIS — `pip uninstall h5py`, then install via OSGeo4W Setup |
 | Run fails exit code 1 | HEC-RAS path wrong — use Auto-find or paste full path to 64-bit `Ras.exe` |
 | Blank / empty result layer | Lower dry threshold or untick *Remove dry cells* |
-| COM bitness error | Expected — use the **RAS Commander** engine instead of RAS Controller |
+| RAS Controller cannot connect | Check the HEC-RAS install with **Test engines**, or use the **RAS Commander** engine |
 | Cross-section bbox mismatch | CRS mismatch — plugin auto-syncs project CRS on load; check Log tab for coordinate-magnitude hints |
 | Flow hydrograph shows only Priority 3 | Enable `Face Flow`, `Face Area`, and `Face Water Surface` in Plan Editor → HDF5 Output Variables, then re-run the plan |
 | Terrain loads as blank | `.vrt` sibling not found next to `Terrain.hdf` — open RAS Mapper once to regenerate it, or load source GeoTIFF manually |

@@ -986,7 +986,8 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
         self.rb_ctrl = QPushButton("RAS Controller (COM)")
         self.rb_ctrl.setCheckable(True)
         self.rb_ctrl.setToolTip(
-            "Not recommended — COM is incompatible with 64-bit QGIS Python (bitness mismatch).")
+            "Runs HEC-RAS through its COM controller (tested on HEC-RAS 7.0.x). Copies the project to a "
+            "temp folder for each plan, then moves the results back.")
 
         def _set_engine(active):
             for b in [self.rb_rc, self.rb_ctrl]:
@@ -4673,7 +4674,8 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
           <tr><td>Blank / empty layer</td>
               <td>Lower dry threshold or untick <i>Remove dry cells</i>.</td></tr>
           <tr><td>COM bitness error</td>
-              <td>Expected — use the <b>RAS Commander</b> engine instead.</td></tr>
+              <td>Check that HEC-RAS is installed and its COM controller is registered
+              (Test engines button), or use the <b>RAS Commander</b> engine.</td></tr>
           <tr><td>Cross-section bbox mismatch</td>
               <td>CRS mismatch — plugin auto-syncs project CRS on load; check the Log tab for details.</td></tr>
           <tr><td>Stale results after reinstall</td>
@@ -4768,9 +4770,11 @@ class HECRASDialog(ExportTabMixin, AboutTabMixin, QDialog):
           this is a one-time DLL licence check. Select any writable folder (e.g. Desktop) and click OK.
           It will not appear again after the DLL path is cached.
         </div>
-        <div class="err">
-          ✖ <b>RAS Controller (COM)</b> — incompatible with 64-bit QGIS Python
-          due to bitness mismatch with 32-bit HEC-RAS COM server. Do not use.
+        <div class="ok">
+          ✅ <b>RAS Controller (COM)</b> — drives HEC-RAS through its COM controller
+          (tested on HEC-RAS 7.0.x, 64-bit). Each plan runs in its own temp copy of the project,
+          so several plans can run at once; the copy can take a while on large projects.
+          If it cannot connect, check the HEC-RAS install with <b>Test engines</b> or use RAS Commander.
         </div>
         <h3>Settings (Project tab)</h3>
         <ul>

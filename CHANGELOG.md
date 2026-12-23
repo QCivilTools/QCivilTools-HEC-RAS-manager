@@ -2,6 +2,12 @@
 
 All notable changes to QCT HEC-RAS Manager.
 
+## 1.1.3 (test version)
+- Help, troubleshooting table and the engine button tip no longer say RAS Controller (COM) is incompatible with 64-bit QGIS; it works (tested on HEC-RAS 7.0.x).
+- Run (RAS Controller): the temporary project copy no longer includes the top-level `Backup` folder, other plans' result files (`.pNN.hdf`), old `.bco`/`.ic.o` files, logs and `data_errors`/`computeMsgs` files. In a real log the copy took about 4 minutes before HEC-RAS started.
+- Run log shows the time of the copy and (RAS Commander) of the project read, and says that HEC-RAS loads geometry and terrain before its window shows.
+- Export: `.ic.oNN` files count as computed files (not "Other files"); the `Backup` folder is unticked by default.
+
 ## 1.1.2 (test version)
 - Run Manager: the plan table has a **Short Identifier** column (the name RAS Mapper shows for results). The old "Short ID" column, which is the file ID such as p48, is now called **File ID**.
 - Plan Editor: **Save as new plan** now asks for a new Plan Title and a Short Identifier. Before, the copy kept the same Plan Title and its Short Identifier was overwritten with the file ID (for example p49), so two plans had the same name here and a different name in RAS Mapper.

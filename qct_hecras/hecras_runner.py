@@ -8,6 +8,7 @@ Author: Dat Vu | https://github.com/datmast-cmd
 """
 import logging
 import os
+import re
 import sys
 import time
 import shutil
@@ -263,6 +264,7 @@ class PlanRunner(QThread):
         prj_folder = os.path.dirname(self.prj_path)
         ras_exe = self.ras_exe or "Ras.exe"
 
+        t_init = time.time()
         self.emit_log(f"RAS Commander: init_ras_project({prj_folder})")
         try:
             ras_obj = RasPrj()
@@ -270,10 +272,12 @@ class PlanRunner(QThread):
         except Exception as e:
             self.emit_log(f"RAS Commander init failed: {e}")
             return None
+        self.emit_log(f"RAS Commander: project read in {time.time() - t_init:.1f}s")
         if not apply_ras_exe(ras_obj, self.ras_exe, self.emit_log):
             return False
 
-        self.emit_log(f"RAS Commander: compute_plan({plan_num})...")
+        self.emit_log(f"RAS Commander: compute_plan({plan_num}) started; HEC-RAS loads the geometry and "
+                      "terrain before its window shows...")
 
         def _stream(msg):
             if msg and str(msg).strip():
@@ -472,22 +476,60 @@ class PlanRunner(QThread):
         sid = self.plan_info["short_id"]
         title = (self.plan_info.get("title") or sid).replace(" ", "_").replace("/", "_")
         prefix = f"QCT_HEC_{title[:30]}_"
+        t_copy = time.time()
         tmp_dir = tempfile.mkdtemp(prefix=prefix)
-        self.emit_log(f"Temp folder: {tmp_dir}")
+        self.emit_log(f"Temp folder: {tmp_dir} (copying the project files)")
         src = os.path.dirname(self.prj_path)
+        base = os.path.splitext(os.path.basename(self.prj_path))[0].lower()
+        keep_plan = sid.lower()
+        skipped = [0, 0]
+
+        def _unneeded(name):
+            """Files HEC-RAS does not need to start a run: other plans' results, old run output, backups."""
+            low = name.lower()
+            if low.endswith((".bak", ".tmp", ".temp", ".lock", ".log")):
+                return True
+            if low.endswith(("data_errors.txt", "computemsgs.txt")):
+                return True
+            if not low.startswith(base + "."):
+                return False
+            suffix = low[len(base) + 1:]
+            if re.match(r"^ic\.o\d\d", suffix) or re.match(r"^bco\d\d", suffix):
+                return True
+            m = re.match(r"^p(\d\d)\.hdf$", suffix)       # a plan result file
+            return bool(m) and ("p" + m.group(1)) != keep_plan
+
+        def _ignore(folder, names):
+            out = []
+            for n in names:
+                full = os.path.join(folder, n)
+                if os.path.isdir(full):
+                    if folder == src and n.lower() in ("backup", "backups"):
+                        out.append(n)
+                        skipped[1] += 1
+                elif _unneeded(n):
+                    out.append(n)
+                    skipped[0] += 1
+            return out
+
         for item in os.listdir(src):
+            if item in _ignore(src, [item]):
+                continue
             s = os.path.join(src, item)
             d = os.path.join(tmp_dir, item)
             try:
                 if os.path.isfile(s):
                     shutil.copy2(s, d)
                 elif os.path.isdir(s):
-                    shutil.copytree(s, d)
+                    shutil.copytree(s, d, ignore=_ignore)
             except Exception:
                 _LOG.debug("Ignored error", exc_info=True)
+        if skipped[0] or skipped[1]:
+            self.emit_log(f"Not copied (not needed for the run): {skipped[0]} old result/log files, "
+                          f"{skipped[1]} Backup folder(s)")
         prj_name = os.path.basename(self.prj_path)
         run_prj = os.path.join(tmp_dir, prj_name)
-        self.emit_log(f"Project copied to temp ({os.path.basename(tmp_dir)})")
+        self.emit_log(f"Project copied to temp ({os.path.basename(tmp_dir)}) in {time.time() - t_copy:.1f}s")
         return run_prj, tmp_dir
 
     RESULT_EXTS = {
